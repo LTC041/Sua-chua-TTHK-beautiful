@@ -296,6 +296,11 @@ function createSnapshotHTML(doc) {
     .querySelectorAll("[contenteditable]")
     .forEach((element) => element.removeAttribute("contenteditable"));
   clone.querySelector("body")?.classList.remove("is-editing", "panel-collapsed");
+  // Chỉ dùng trên màn hình soạn: số tờ A4 (khoảng trống giữa các tờ đã bị bỏ ở trên), ô đang chọn
+  clone.querySelectorAll(".page").forEach((page) => page.style.removeProperty("--sheets"));
+  clone
+    .querySelectorAll(".is-cell-selected, .is-selecting-cells")
+    .forEach((element) => element.classList.remove("is-cell-selected", "is-selecting-cells"));
 
   const head = clone.querySelector("head");
   if (head && !head.querySelector("base")) {
@@ -335,6 +340,8 @@ function printIframe() {
   }
 
   const editor = getEditor();
+  // Tính lại thu gọn / chỗ sang trang với nội dung mới nhất trước khi chụp và in
+  editor?.layout?.();
   const issues = editor?.getIssues() || [];
   if (issues.length) {
     const preview = issues.slice(0, 8).join("\n- ");
@@ -414,6 +421,7 @@ async function exportWord() {
   }
 
   const button = getElement("btnExportWord");
+  getEditor()?.layout?.();
   await withBusyButton(button, "Đang xuất...", async () => {
     const saved = await downloadWord(createSnapshotHTML(doc), getSelectedMeta());
     // Nội dung đã nằm trong file Word -> đóng cửa sổ không cần hỏi lại

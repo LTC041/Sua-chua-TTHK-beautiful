@@ -75,6 +75,8 @@ const FACTORY_RULES = {
 const FACTORY_OPTIONS = {
   linkBroken: true,
   linkRecovered: true,
+  // Văn bản dài hơn một trang: tự thu gọn khoảng cách, chỗ ký, ô bảng, cỡ chữ cho vừa một trang
+  autoFit: true,
 };
 
 // Tuỳ chọn tự tính theo quy tắc, trừ khi người dùng tự bật/tắt cho hồ sơ đang soạn
@@ -246,6 +248,10 @@ const PANEL_GROUPS = [
     id: "options",
     title: "Tuỳ chọn trình bày",
     toggles: [
+      {
+        key: "autoFit",
+        label: "Tự thu gọn để mỗi văn bản vừa 1 trang",
+      },
       { key: "showUnitColumn", label: "Tờ trình có cột ký của đơn vị" },
       { key: "linkBroken", label: "Phiếu báo hỏng: tự điền tên thiết bị" },
       { key: "linkRecovered", label: "BB thu hồi: tự điền vật tư từ tờ trình" },
@@ -623,6 +629,7 @@ function render() {
   syncLinkedTables(view);
   renderPanelState(view);
   renderIssues(view);
+  scheduleLayout();
 }
 
 function renderDocument(view) {
@@ -805,8 +812,95 @@ function getTable(name) {
   return document.querySelector(`.page table[data-table="${name}"]`);
 }
 
+// Bỏ qua các dòng chỉ để hiển thị khi sang trang (khoảng trống, tiêu đề bảng lặp lại)
 function getDataRows(table) {
-  return table?.tBodies[0] ? Array.from(table.tBodies[0].rows) : [];
+  return table?.tBodies[0]
+    ? Array.from(table.tBodies[0].rows).filter(
+        (row) => !row.hasAttribute("data-editor-ui"),
+      )
+    : [];
+}
+
+/* ---------- Lưới ô (tính cả ô đã gộp) ---------- */
+
+// grid[r][c] = ô đang phủ dòng r, cột c của phần thân bảng; pos: ô -> dòng, cột, số dòng, số cột
+function buildGrid(table) {
+  const rows = getDataRows(table);
+  const grid = rows.map(() => []);
+  const pos = new Map();
+
+  rows.forEach((row, r) => {
+    let c = 0;
+    Array.from(row.cells).forEach((cell) => {
+      while (grid[r][c]) c += 1;
+      const rs = Math.max(1, Math.min(cell.rowSpan || 1, rows.length - r));
+      const cs = Math.max(1, cell.colSpan || 1);
+      for (let i = 0; i < rs; i += 1) {
+        for (let j = 0; j < cs; j += 1) grid[r + i][c + j] = cell;
+      }
+      pos.set(cell, { r, c, rs, cs });
+      c += cs;
+    });
+  });
+
+  return { rows, grid, pos };
+}
+
+function setSpan(cell, name, value) {
+  if (value > 1) cell.setAttribute(name, String(value));
+  else cell.removeAttribute(name);
+}
+
+const isMerged = (cell) => cell.rowSpan > 1 || cell.colSpan > 1;
+
+// Chèn ô vào dòng đúng vị trí cột: trước ô đầu tiên nằm bên phải cột đó
+function insertCellAt(row, cell, column, pos) {
+  const next = Array.from(row.cells).find(
+    (other) => other !== cell && (pos.get(other)?.c ?? Infinity) > column,
+  );
+  row.insertBefore(cell, next || null);
+}
+
+// Vị trí cột của ô data-col trong dòng mẫu (dòng mẫu không có ô gộp)
+function columnOf(table, col) {
+  const template = rowTemplates.get(table.dataset.table);
+  return template
+    ? Array.from(template.cells).findIndex((cell) => cell.dataset.col === col)
+    : -1;
+}
+
+// Dòng mới chen vào giữa vùng đã gộp dọc: ô gộp dài thêm một dòng (như Word),
+// dòng mới bỏ các ô nằm dưới ô gộp đó
+function extendMergesInto(table, refRow, newRow) {
+  const { rows, grid, pos } = buildGrid(table);
+  const r = rows.indexOf(refRow);
+  if (r < 0) return;
+
+  const covered = new Set();
+  new Set(grid[r]).forEach((cell) => {
+    const p = pos.get(cell);
+    if (!p || p.r + p.rs - 1 <= r) return;
+    setSpan(cell, "rowspan", p.rs + 1);
+    for (let c = p.c; c < p.c + p.cs; c += 1) covered.add(c);
+  });
+
+  const cells = Array.from(newRow.cells);
+  covered.forEach((c) => cells[c]?.remove());
+}
+
+// Xoá một dòng nằm trong vùng đã gộp: ô gộp ngắn lại một dòng;
+// ô gộp bắt đầu ở chính dòng này chuyển xuống dòng dưới, giữ nguyên chữ
+function detachRowFromMerges(table, row) {
+  const { rows, grid, pos } = buildGrid(table);
+  const r = rows.indexOf(row);
+  const next = rows[r + 1];
+
+  new Set(grid[r]).forEach((cell) => {
+    const p = pos.get(cell);
+    if (!p || p.rs <= 1) return;
+    setSpan(cell, "rowspan", p.rs - 1);
+    if (p.r === r && next) insertCellAt(next, cell, p.c, pos);
+  });
 }
 
 const rowText = (row) =>
@@ -825,17 +919,22 @@ function initTables() {
     getDataRows(table).forEach(decorateRow);
     renumber(table);
 
+    // Nút nằm đè ngay dưới bảng, không chiếm chỗ: trang trên màn hình dài đúng như khi in
     table.after(
       h(
-        "button",
-        {
-          type: "button",
-          class: "table-add-row",
-          "data-editor-ui": "",
-          "data-action": "row-append",
-          "data-table-id": table.dataset.table,
-        },
-        "+ Thêm dòng",
+        "div",
+        { class: "table-add-row-wrap", "data-editor-ui": "" },
+        h(
+          "button",
+          {
+            type: "button",
+            class: "table-add-row",
+            "data-action": "row-append",
+            "data-table-id": table.dataset.table,
+            title: "Thêm dòng cuối bảng (Ctrl+Enter khi đang gõ trong bảng)",
+          },
+          "+ Thêm dòng",
+        ),
       ),
     );
   });
@@ -896,8 +995,12 @@ function addRowAfter(table, refRow, { manual = true, focus = true } = {}) {
   // Dòng người dùng tự thêm không bị tự xoá khi đồng bộ bảng thu hồi
   if (manual) row.dataset.manualRow = "1";
 
-  if (refRow) refRow.after(row);
-  else table.tBodies[0].append(row);
+  if (refRow) {
+    extendMergesInto(table, refRow, row);
+    refRow.after(row);
+  } else {
+    table.tBodies[0].append(row);
+  }
 
   renumber(table);
   if (focus) row.querySelector('[contenteditable="true"]')?.focus();
@@ -918,11 +1021,13 @@ function removeRow(row) {
     row.replaceWith(createRow(table));
     showToast("Bảng cần ít nhất một dòng nên đã làm trống dòng này.");
   } else {
+    detachRowFromMerges(table, row);
     row.remove();
   }
 
   renumber(table);
   onTablesChanged();
+  layoutAll();
 }
 
 function onTablesChanged() {
@@ -930,6 +1035,7 @@ function onTablesChanged() {
   const view = buildView();
   syncLinkedTables(view);
   renderIssues(view);
+  scheduleLayout();
 }
 
 function handleCellInput(cell) {
@@ -983,11 +1089,13 @@ function mirrorRows(source, target) {
   }
   renumber(target);
 
-  sourceRows.forEach((row, index) => {
+  // Ô đã gộp dọc ở tờ trình: mỗi dòng bên dưới vẫn lấy chữ của ô gộp
+  const sourceGrid = buildGrid(source).grid;
+  sourceRows.forEach((_, index) => {
     LINKED_COLUMNS.forEach((column) => {
-      const from = row.querySelector(`[data-col="${column}"]`);
+      const from = sourceGrid[index]?.[columnOf(source, column)];
       const to = targetRows[index]?.querySelector(`[data-col="${column}"]`);
-      if (from && to) linkCell(to, from.textContent.trim());
+      if (from && to) linkCell(to, cellText(from));
     });
   });
 }
@@ -1000,7 +1108,15 @@ function linkCell(cell, value) {
 
   cell.classList.add("is-linked");
   cell.title = "Tự điền – gõ vào ô để sửa riêng";
-  if (cell.textContent !== value) cell.textContent = value;
+  if (cellText(cell) !== value) {
+    cell.replaceChildren();
+    appendTextLines(cell, value);
+  }
+}
+
+// Chữ trong ô, giữ chỗ xuống dòng (<br>) thành "\n"; khoảng trắng đặc biệt (&nbsp;) thành dấu cách
+function cellText(cell) {
+  return cell.innerText.replace(/[^\S\n]/g, " ").trim();
 }
 
 function unmarkLinked(cell) {
@@ -1015,6 +1131,625 @@ function relinkRecovered() {
 
   setField("linkRecovered", true);
   showToast("Đã tự điền lại tên, ĐVT, số lượng từ bảng tờ trình.", "success");
+}
+
+/* =========================
+   GỘP Ô / TÁCH Ô (như Word)
+   - Kéo chuột qua nhiều ô (hoặc bấm một ô rồi Shift + bấm ô khác) -> "Gộp ô".
+   - Đứng trong ô đã gộp -> "Tách ô" để trả lại như cũ.
+   - Không gộp cột STT để số thứ tự luôn đúng.
+   ========================= */
+
+let cellSelection = null; // { table, anchor, focus, cells }
+let cellDrag = null;
+let cellBar = null;
+
+function isSelectableCell(cell) {
+  return Boolean(
+    cell?.tagName === "TD" &&
+      !cell.classList.contains("col-stt") &&
+      !cell.closest("[data-editor-ui]") &&
+      cell.closest(".page table[data-table] > tbody"),
+  );
+}
+
+// Vùng chữ nhật giữa hai ô, nới ra để chứa trọn các ô đã gộp cắt ngang (như Word)
+function selectionArea(table, a, b) {
+  const { rows, grid, pos } = buildGrid(table);
+  const pa = pos.get(a);
+  const pb = pos.get(b);
+  if (!pa || !pb) return null;
+
+  let r1 = Math.min(pa.r, pb.r);
+  let r2 = Math.max(pa.r + pa.rs, pb.r + pb.rs) - 1;
+  let c1 = Math.min(pa.c, pb.c);
+  let c2 = Math.max(pa.c + pa.cs, pb.c + pb.cs) - 1;
+
+  let grown = true;
+  while (grown) {
+    grown = false;
+    for (let r = r1; r <= r2; r += 1) {
+      for (let c = c1; c <= c2; c += 1) {
+        const p = pos.get(grid[r]?.[c]);
+        if (!p) continue;
+        if (p.r < r1) [r1, grown] = [p.r, true];
+        if (p.r + p.rs - 1 > r2) [r2, grown] = [p.r + p.rs - 1, true];
+        if (p.c < c1) [c1, grown] = [p.c, true];
+        if (p.c + p.cs - 1 > c2) [c2, grown] = [p.c + p.cs - 1, true];
+      }
+    }
+  }
+
+  const cells = [];
+  for (let r = r1; r <= r2; r += 1) {
+    for (let c = c1; c <= c2; c += 1) {
+      const cell = grid[r]?.[c];
+      if (cell && !cells.includes(cell)) cells.push(cell);
+    }
+  }
+  return { rows, r1, r2, c1, c2, cells };
+}
+
+function setCellSelection(table, anchor, focus) {
+  clearCellHighlight();
+  const area = selectionArea(table, anchor, focus);
+  if (!area) return;
+
+  cellSelection = { table, anchor, focus, cells: area.cells };
+  area.cells.forEach((cell) => cell.classList.add("is-cell-selected"));
+}
+
+function clearCellHighlight() {
+  document
+    .querySelectorAll(".is-cell-selected")
+    .forEach((cell) => cell.classList.remove("is-cell-selected"));
+}
+
+function clearCellSelection() {
+  clearCellHighlight();
+  cellSelection = null;
+  updateCellBar();
+}
+
+function buildCellBar() {
+  cellBar = h(
+    "div",
+    {
+      class: "cell-bar",
+      "data-editor-ui": "",
+      role: "toolbar",
+      "aria-label": "Gộp ô bảng",
+      hidden: true,
+    },
+    h("span", { class: "cell-bar-status" }),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-small btn-primary",
+        "data-action": "cells-merge",
+        title: "Gộp các ô đã chọn thành một ô",
+      },
+      "Gộp ô",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-small",
+        "data-action": "cells-split",
+        title: "Tách ô đã gộp trở lại như cũ",
+      },
+      "Tách ô",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-small",
+        "data-action": "cells-clear",
+        title: "Bỏ chọn (Esc)",
+      },
+      "Bỏ chọn",
+    ),
+  );
+
+  // Giữ nguyên ô đang chọn khi bấm nút trên thanh
+  cellBar.addEventListener("mousedown", (event) => event.preventDefault());
+  document.body.append(cellBar);
+}
+
+// Ô đã gộp đang có con trỏ (để hiện nút "Tách ô")
+function focusedMergedCell() {
+  const cell = document.activeElement?.closest?.("td");
+  return isSelectableCell(cell) && isMerged(cell) ? cell : null;
+}
+
+function updateCellBar() {
+  if (!cellBar) return;
+
+  const multi = cellSelection?.cells.length > 1 ? cellSelection : null;
+  const merged = multi
+    ? multi.cells.filter(isMerged)
+    : [focusedMergedCell()].filter(Boolean);
+  const anchorCell = multi ? multi.cells[0] : merged[0];
+
+  if (!anchorCell || cellDrag?.active) {
+    cellBar.hidden = true;
+    return;
+  }
+
+  cellBar.querySelector(".cell-bar-status").textContent = multi
+    ? `Đã chọn ${multi.cells.length} ô`
+    : "Ô đã gộp";
+  cellBar.querySelector('[data-action="cells-merge"]').hidden = !multi;
+  cellBar.querySelector('[data-action="cells-split"]').hidden = !merged.length;
+  cellBar.querySelector('[data-action="cells-clear"]').hidden = !multi;
+  cellBar.hidden = false;
+
+  // Phía trên ô đầu vùng chọn, không tràn ra ngoài mép phải màn hình
+  const rect = anchorCell.getBoundingClientRect();
+  const top = rect.top + window.scrollY - cellBar.offsetHeight - 6;
+  const maxLeft = document.documentElement.clientWidth - cellBar.offsetWidth - 8;
+  cellBar.style.top = `${Math.max(top, window.scrollY + 4)}px`;
+  cellBar.style.left = `${Math.max(4, Math.min(rect.left, maxLeft)) + window.scrollX}px`;
+}
+
+function appendTextLines(cell, text) {
+  text.split("\n").forEach((line, index) => {
+    if (index) cell.append(h("br"));
+    cell.append(line);
+  });
+}
+
+function mergeSelectedCells() {
+  if (!cellSelection || cellSelection.cells.length < 2) return;
+
+  const { table, anchor, focus } = cellSelection;
+  clearCellSelection();
+  // Bỏ chỗ sang trang trước: các dòng gộp phải liền nhau
+  clearPagination(table.closest(".page"));
+
+  const area = selectionArea(table, anchor, focus);
+  if (!area || area.cells.length < 2) return;
+
+  const [target, ...others] = area.cells;
+  // Gộp chữ của các ô: bỏ ô trống và chữ trùng nhau (vd. cùng "Hỏng, không sử dụng được")
+  const texts = [];
+  area.cells.forEach((cell) => {
+    const text = cellText(cell);
+    if (text && !texts.includes(text)) texts.push(text);
+  });
+
+  others.forEach((cell) => cell.remove());
+  setSpan(target, "rowspan", area.r2 - area.r1 + 1);
+  setSpan(target, "colspan", area.c2 - area.c1 + 1);
+
+  // Ô giữ nguyên nếu chỉ còn đúng chữ của chính nó
+  if (!(texts.length === 1 && texts[0] === cellText(target))) {
+    target.replaceChildren();
+    texts.forEach((text, index) => {
+      if (index) target.append(h("br"));
+      appendTextLines(target, text);
+    });
+  }
+
+  // Ô đã gộp là chỉnh sửa riêng: không bị tự điền đè, dòng không bị tự xoá
+  if (["recovered", "broken"].includes(table.dataset.table)) {
+    target.dataset.touched = "1";
+    unmarkLinked(target);
+  }
+  area.rows.slice(area.r1, area.r2 + 1).forEach((row) => {
+    row.dataset.manualRow = "1";
+  });
+
+  onTablesChanged();
+  layoutAll();
+  target.focus();
+  updateCellBar();
+  showToast(
+    `Đã gộp ${area.cells.length} ô. Muốn trả lại như cũ: bấm vào ô rồi chọn “Tách ô”.`,
+    "success",
+  );
+}
+
+function splitCells(cells) {
+  const merged = cells.filter(isMerged);
+  if (!merged.length) return;
+
+  const table = merged[0].closest("table");
+  const template = rowTemplates.get(table.dataset.table);
+  clearCellSelection();
+  clearPagination(table.closest(".page"));
+
+  merged.forEach((cell) => {
+    const { rows, pos } = buildGrid(table);
+    const p = pos.get(cell);
+    if (!p) return;
+
+    setSpan(cell, "rowspan", 1);
+    setSpan(cell, "colspan", 1);
+    // Ô tách ra lấy theo dòng mẫu (giữ chữ mặc định như "Hỏng, không sử dụng được")
+    for (let r = p.r; r < p.r + p.rs; r += 1) {
+      for (let c = p.c; c < p.c + p.cs; c += 1) {
+        if (r === p.r && c === p.c) continue;
+        const fresh = template.cells[c].cloneNode(true);
+        insertCellAt(rows[r], fresh, c, pos);
+        pos.set(fresh, { r, c, rs: 1, cs: 1 });
+      }
+    }
+  });
+
+  onTablesChanged();
+  layoutAll();
+  merged[0].focus();
+  updateCellBar();
+  showToast("Đã tách ô.", "success");
+}
+
+function handleCellMouseDown(event) {
+  if (event.button !== 0 || cellBar?.contains(event.target)) return;
+
+  const cell = event.target.closest?.("td");
+  if (!isSelectableCell(cell) || event.target.closest(".row-tools")) {
+    if (cellSelection) clearCellSelection();
+    return;
+  }
+
+  const table = cell.closest("table");
+  if (event.shiftKey) {
+    const from =
+      cellSelection?.table === table
+        ? cellSelection.anchor
+        : document.activeElement?.closest?.("td");
+    if (isSelectableCell(from) && from.closest("table") === table && from !== cell) {
+      event.preventDefault();
+      setCellSelection(table, from, cell);
+      updateCellBar();
+      return;
+    }
+  }
+
+  if (cellSelection) clearCellSelection();
+  cellDrag = { table, anchor: cell, active: false };
+}
+
+function handleCellMouseOver(event) {
+  if (!cellDrag) return;
+  if (!(event.buttons & 1)) {
+    endCellDrag();
+    return;
+  }
+
+  const cell = event.target.closest?.("td");
+  if (!isSelectableCell(cell) || cell.closest("table") !== cellDrag.table) return;
+  if (!cellDrag.active) {
+    if (cell === cellDrag.anchor) return;
+    cellDrag.active = true;
+    cellDrag.table.classList.add("is-selecting-cells");
+    hideTemplateBar();
+  }
+
+  window.getSelection()?.removeAllRanges();
+  setCellSelection(cellDrag.table, cellDrag.anchor, cell);
+}
+
+function endCellDrag() {
+  if (!cellDrag) return;
+  const { active, table } = cellDrag;
+  cellDrag = null;
+  if (active) {
+    table.classList.remove("is-selecting-cells");
+    window.getSelection()?.removeAllRanges();
+  }
+  updateCellBar();
+}
+
+/* =========================
+   VỪA MỘT TRANG / SANG TRANG
+   - Văn bản dài hơn một trang: thu gọn dần khoảng cách, chỗ ký, ô bảng rồi cỡ chữ
+     (data-fit 1…6, xem A4.css) cho tới khi vừa một trang.
+   - Thu gọn hết mức vẫn không vừa: giữ trình bày bình thường, chia thành từng tờ A4
+     ngay trên màn hình (tờ sau có lề như tờ đầu, bảng lặp lại dòng tiêu đề) và đánh dấu
+     chỗ sang trang (.pg-break) để bản in sang trang đúng chỗ đó.
+   ========================= */
+
+const SHEET_HEIGHT_PX = (297 * 96) / 25.4;
+const FIT_LEVELS = 6; // số mức data-fit trong A4.css
+// Chừa vài px vì khi in trình duyệt có thể đo chữ lệch rất ít so với màn hình
+const FIT_SAFETY_PX = 4;
+// Khối không tách đôi khi sang trang
+const ATOMIC_BLOCKS =
+  "p, li, .flex-between, .header-page-buy, .asset-info, .footer-page, .footer-page-buy, .noi-nhan";
+const SIGNATURE_BLOCKS = ".footer-page, .footer-page-buy";
+
+let layoutTimer = 0;
+
+function scheduleLayout(delay = 150) {
+  clearTimeout(layoutTimer);
+  layoutTimer = setTimeout(layoutAll, delay);
+}
+
+function layoutAll() {
+  clearTimeout(layoutTimer);
+  // Chỉ đo trên màn hình; đang dựng bản in thì giữ nguyên kết quả đã tính
+  if (window.matchMedia?.("print").matches) return;
+  getPages().forEach(layoutPage);
+  positionTemplateBar();
+  if (cellBar && !cellBar.hidden) updateCellBar();
+}
+
+// Toạ độ tính từ mép trên trang (px); tờ thứ `sheet` bắt đầu từ 0
+function pageGeometry(page) {
+  const style = getComputedStyle(page);
+  const gap = parseFloat(style.getPropertyValue("--sheet-gap")) || 20;
+  const padTop = parseFloat(style.paddingTop) || 0;
+  const padBottom = parseFloat(style.paddingBottom) || 0;
+  const stride = SHEET_HEIGHT_PX + gap;
+
+  return {
+    top: () => page.getBoundingClientRect().top,
+    start: (sheet) => sheet * stride + padTop,
+    end: (sheet) => sheet * stride + SHEET_HEIGHT_PX - padBottom,
+    gapTop: (sheet) => sheet * stride + SHEET_HEIGHT_PX,
+  };
+}
+
+function inFlowChildren(element) {
+  return Array.from(element.children).filter((child) => {
+    if (child.hasAttribute("data-editor-ui")) return false;
+    const style = getComputedStyle(child);
+    return (
+      style.display !== "none" &&
+      style.position !== "absolute" &&
+      style.position !== "fixed"
+    );
+  });
+}
+
+function contentBottom(page, geo) {
+  const top = geo.top();
+  return Math.max(
+    0,
+    ...inFlowChildren(page).map(
+      (child) => child.getBoundingClientRect().bottom - top,
+    ),
+  );
+}
+
+function setFitLevel(page, level) {
+  if (level > 0) page.dataset.fit = String(level);
+  else delete page.dataset.fit;
+}
+
+function clearPagination(page) {
+  if (!page) return;
+  page
+    .querySelectorAll(".pg-spacer, .pg-gap, .pg-head, .sheet-gap")
+    .forEach((element) => element.remove());
+  page
+    .querySelectorAll(".pg-break")
+    .forEach((element) => element.classList.remove("pg-break"));
+  page.style.removeProperty("--sheets");
+}
+
+function layoutPage(page) {
+  clearPagination(page);
+  const geo = pageGeometry(page);
+  const fits = () => contentBottom(page, geo) <= geo.end(0) - FIT_SAFETY_PX;
+
+  let level = 0;
+  setFitLevel(page, 0);
+  if (!fits() && state.autoFit !== false) {
+    for (level = 1; level <= FIT_LEVELS; level += 1) {
+      setFitLevel(page, level);
+      if (fits()) break;
+    }
+    // Thu gọn hết mức vẫn không vừa: sang trang với trình bày bình thường
+    if (level > FIT_LEVELS) {
+      level = 0;
+      setFitLevel(page, 0);
+    }
+  }
+
+  const sheets = fits() ? 1 : paginate(page, geo);
+  renderFitStatus(page, level, sheets);
+}
+
+// Các khối theo thứ tự trên trang; chỉ sang trang ở giữa hai khối
+function collectAtoms(page) {
+  const atoms = [];
+
+  const walk = (container) => {
+    inFlowChildren(container).forEach((element) => {
+      if (element.tagName === "TABLE") {
+        collectTableAtoms(element, atoms);
+      } else if (
+        element.matches(ATOMIC_BLOCKS) ||
+        element.isContentEditable ||
+        !element.querySelector("p, div, li, table")
+      ) {
+        atoms.push({ el: element, kind: "block" });
+      } else {
+        walk(element);
+      }
+    });
+  };
+  walk(page);
+
+  // Không để tiêu đề, câu dẫn trước bảng, dòng cuối trước chữ ký… nằm lẻ loi cuối trang
+  atoms.forEach((atom, index) => {
+    const next = atoms[index + 1];
+    atom.keep =
+      atom.keep ||
+      atom.el.matches(".title-main-page") ||
+      Boolean(next?.head) ||
+      Boolean(next?.el.matches(SIGNATURE_BLOCKS)) ||
+      (atom.el.matches(SIGNATURE_BLOCKS) && Boolean(next?.el.matches(".noi-nhan")));
+  });
+  return atoms;
+}
+
+// Tiêu đề bảng đi cùng dòng đầu; các dòng có ô gộp dọc là một khối
+function collectTableAtoms(table, atoms) {
+  if (table.tHead) {
+    atoms.push({ el: table, last: table.tHead, kind: "block", head: true, keep: true });
+  }
+
+  const { rows, pos } = buildGrid(table);
+  let groupStart = 0;
+  let groupEnd = 0;
+  rows.forEach((row, r) => {
+    if (r === groupStart) groupEnd = r;
+    Array.from(row.cells).forEach((cell) => {
+      const p = pos.get(cell);
+      if (p) groupEnd = Math.max(groupEnd, p.r + p.rs - 1);
+    });
+    if (r === groupEnd) {
+      atoms.push({ el: rows[groupStart], last: row, kind: "row" });
+      groupStart = r + 1;
+    }
+  });
+}
+
+function atomBottom(atom, geo) {
+  return (atom.last || atom.el).getBoundingClientRect().bottom - geo.top();
+}
+
+function paginate(page, geo) {
+  const atoms = collectAtoms(page);
+  let sheet = 0;
+  let start = 0; // khối đầu tiên của tờ đang xét
+
+  for (let i = 0; i < atoms.length; i += 1) {
+    if (atomBottom(atoms[i], geo) <= geo.end(sheet) - FIT_SAFETY_PX) continue;
+
+    let j = i;
+    while (j > start && atoms[j - 1].keep) j -= 1;
+    if (j === start) j = i;
+
+    if (j === start) {
+      // Một khối dài hơn cả trang: để nó tràn, xét tiếp từ tờ chứa đáy của nó
+      while (atomBottom(atoms[i], geo) > geo.end(sheet)) sheet += 1;
+      start = i + 1;
+      continue;
+    }
+
+    sheet += 1;
+    insertBreak(atoms[j], geo.start(sheet), geo);
+    start = j;
+    i = j - 1;
+  }
+
+  let sheets = sheet + 1;
+  while (contentBottom(page, geo) > geo.end(sheets - 1) + 1 && sheets < 50) {
+    sheets += 1;
+  }
+
+  page.style.setProperty("--sheets", String(sheets));
+  for (let k = 0; k < sheets - 1; k += 1) {
+    page.append(
+      h(
+        "div",
+        {
+          class: "sheet-gap",
+          "data-editor-ui": "",
+          "aria-hidden": "true",
+          style: `top: ${geo.gapTop(k)}px`,
+        },
+        `Trang ${k + 2} / ${sheets}`,
+      ),
+    );
+  }
+  return sheets;
+}
+
+// Đẩy khối xuống đầu tờ mới: thêm chỗ trống phía trước (chỉ trên màn hình) và
+// đánh dấu .pg-break để khi in trình duyệt sang trang đúng tại đây
+function insertBreak(atom, target, geo) {
+  if (atom.kind === "row") {
+    const row = atom.el;
+    const table = row.closest("table");
+    const columns =
+      rowTemplates.get(table.dataset.table)?.cells.length || row.cells.length;
+    const filler = h("td", { colspan: columns });
+    const gapRow = h(
+      "tr",
+      { class: "pg-gap", "data-editor-ui": "", "aria-hidden": "true" },
+      filler,
+    );
+    // Khi in, trình duyệt tự lặp lại dòng tiêu đề bảng ở trang sau; trên màn hình vẽ bản sao
+    const heads = Array.from(table.tHead?.rows || []).map((headRow) => {
+      const clone = headRow.cloneNode(true);
+      clone.classList.add("pg-head");
+      clone.setAttribute("data-editor-ui", "");
+      clone.setAttribute("aria-hidden", "true");
+      clone.title = "Tiêu đề bảng tự lặp lại ở trang sau";
+      return clone;
+    });
+
+    row.before(gapRow, ...heads);
+    row.classList.add("pg-break");
+    const anchor = heads[0] || row;
+    fitSpacer(filler, () => anchor.getBoundingClientRect().top - geo.top(), target);
+    return;
+  }
+
+  const element = atom.el;
+  const spacer = h(element.tagName === "LI" ? "li" : "div", {
+    class: "pg-spacer",
+    "data-editor-ui": "",
+    "aria-hidden": "true",
+  });
+  element.before(spacer);
+  element.classList.add("pg-break");
+  // Khi in, lề trên của khối đứng ngay sau chỗ sang trang vẫn được giữ
+  const marginTop = parseFloat(getComputedStyle(element).marginTop) || 0;
+  fitSpacer(
+    spacer,
+    () => element.getBoundingClientRect().top - marginTop - geo.top(),
+    target,
+  );
+}
+
+// Chỉnh chiều cao chỗ trống tới khi khối đứng đúng đầu vùng chữ của tờ mới
+function fitSpacer(spacer, measure, target) {
+  let height = 0;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const diff = target - measure();
+    if (Math.abs(diff) < 0.5) break;
+    height = Math.max(0, height + diff);
+    spacer.style.height = `${height}px`;
+  }
+}
+
+function renderFitStatus(page, level, sheets) {
+  const label = document.querySelector(
+    `[data-fit-status="${page.dataset.doc}"]`,
+  );
+  if (!label) return;
+
+  let text = "";
+  let tone = "";
+  let hint = "";
+  if (sheets > 1) {
+    text = `${sheets} trang`;
+    tone = "is-multi";
+    hint =
+      state.autoFit === false
+        ? "Nội dung dài hơn 1 trang. Bật “Tự thu gọn…” ở mục Tuỳ chọn trình bày để thử dồn vào 1 trang."
+        : "Đã thử thu gọn hết mức vẫn không vừa 1 trang nên chia trang; trang sau có lề như trang đầu, bảng lặp lại dòng tiêu đề.";
+  } else if (level > 0) {
+    text = "Đã thu gọn cho vừa 1 trang";
+    tone = "is-fit";
+    hint = `Mức ${level}/${FIT_LEVELS}: giảm khoảng cách, chỗ ký, lề ô bảng${
+      level >= 3 ? ", cỡ chữ bảng" : ""
+    }${level >= 4 ? ", cỡ chữ 13" : ""}. Tắt ở mục Tuỳ chọn trình bày.`;
+  }
+
+  label.textContent = text;
+  label.className = `page-fit-status ${tone}`.trim();
+  label.title = hint;
 }
 
 /* =========================
@@ -1253,6 +1988,12 @@ function buildPanel() {
       ),
       h("div", { text: "Bấm vào chữ tô xanh trên trang để sửa nhanh." }),
       h("div", { text: "Ô viền nét đứt: gõ trực tiếp trên trang." }),
+      h("div", {
+        text: "Gộp ô như Word: kéo chuột qua các ô (hoặc Shift + bấm) rồi bấm “Gộp ô”.",
+      }),
+      h("div", {
+        text: "Văn bản dài tự thu gọn cho vừa 1 trang; không vừa thì chia trang, trang sau giữ lề như trang đầu.",
+      }),
     ),
     buildPeopleList(),
   );
@@ -1504,6 +2245,10 @@ function buildPageLabels() {
         h("span", {
           class: "page-label-title",
           text: `${index + 1}. ${page.dataset.title}`,
+        }),
+        h("span", {
+          class: "page-fit-status",
+          "data-fit-status": page.dataset.doc,
         }),
         h(
           "label",
@@ -1767,15 +2512,26 @@ const ACTIONS = {
     const row = button.closest("tr");
     addRowAfter(row.closest("table"), row);
     onTablesChanged();
+    layoutAll();
   },
   "row-delete": (button) => removeRow(button.closest("tr")),
   "row-append": (button) => {
     const table = getTable(button.dataset.tableId);
     addRowAfter(table, getDataRows(table).at(-1));
     onTablesChanged();
+    layoutAll();
   },
   "template-save": saveTemplate,
   "template-reset": resetTemplate,
+  "cells-merge": mergeSelectedCells,
+  "cells-split": () => {
+    const cells =
+      cellSelection?.cells.length > 1
+        ? cellSelection.cells
+        : [focusedMergedCell()].filter(Boolean);
+    splitCells(cells);
+  },
+  "cells-clear": clearCellSelection,
 };
 
 /* =========================
@@ -1803,6 +2559,7 @@ function handleInput(event) {
   const cell = target.closest?.(".page table[data-table] td");
   if (cell) handleCellInput(cell);
   if (activeTemplateBlock) updateTemplateBar();
+  scheduleLayout();
 }
 
 function handleClick(event) {
@@ -1821,6 +2578,18 @@ function handleClick(event) {
 function handleKeydown(event) {
   const withCtrl = event.ctrlKey || event.metaKey;
 
+  if (cellSelection) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      clearCellSelection();
+      return;
+    }
+    // Gõ phím khác thì bỏ vùng chọn ô, chữ vào ô đang có con trỏ như bình thường
+    if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
+      clearCellSelection();
+    }
+  }
+
   if (withCtrl && event.key.toLowerCase() === "p") {
     event.preventDefault();
     requestPrint();
@@ -1833,6 +2602,7 @@ function handleKeydown(event) {
       event.preventDefault();
       addRowAfter(row.closest("table"), row);
       onTablesChanged();
+      layoutAll();
     }
     return;
   }
@@ -1879,13 +2649,23 @@ function bindEvents() {
   document.addEventListener("keydown", handleKeydown);
   document.addEventListener("paste", pastePlainText);
 
+  // Chọn nhiều ô bằng cách kéo chuột / Shift + bấm
+  document.addEventListener("mousedown", handleCellMouseDown);
+  document.addEventListener("mouseover", handleCellMouseOver);
+  document.addEventListener("mouseup", endCellDrag);
+
+  // In thẳng từ trang này (không qua trang danh sách): tính lại chỗ sang trang trước
+  window.addEventListener("beforeprint", layoutAll);
+
   document.addEventListener("focusin", (event) => {
     const block = event.target.closest?.("[data-persist]");
     if (block) showTemplateBar(block);
     else if (!templateBar.contains(event.target)) hideTemplateBar();
+    if (!cellSelection) updateCellBar();
   });
 
   document.addEventListener("focusout", (event) => {
+    if (!cellSelection) setTimeout(updateCellBar, 0);
     if (!activeTemplateBlock) return;
     const next = event.relatedTarget;
     if (
@@ -1921,13 +2701,19 @@ function init() {
   buildPageLabels();
   buildPanel();
   buildTemplateBar();
+  buildCellBar();
   applyUiPrefs();
   refreshPanelInputs();
   bindEvents();
   render();
+  layoutAll();
+  // Phông chữ tải xong thì chữ đổi kích thước: tính lại chỗ vừa trang / sang trang
+  document.fonts?.ready.then(layoutAll);
 
   // Dùng bởi index.html khi in và lưu lịch sử
   window.A4Editor = {
+    // Tính lại thu gọn / sang trang ngay (trước khi chụp hồ sơ để in, xuất Word)
+    layout: layoutAll,
     getMeta: () =>
       Object.fromEntries(
         EXCEL_FIELDS.map((key) => [key, toText(state[key]).trim()]),

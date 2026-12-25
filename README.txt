@@ -39,9 +39,27 @@ TRÊN TRANG A4
   chức danh ký...) sẽ hiện thanh "Lưu làm mẫu" / "Về mẫu gốc" để đổi nội dung mặc định
   mà không cần sửa code.
 - Bảng: rê chuột vào dòng để thêm (+) / xoá (×) đúng dòng đó; Ctrl+Enter thêm dòng bên dưới.
+  Nút "+ Thêm dòng" hiện ngay dưới bảng khi rê chuột vào bảng.
   Bảng thu hồi tự điền tên, ĐVT, số lượng từ bảng vật tư của tờ trình (ô tô xanh lá);
   gõ vào ô thì ô đó thôi tự điền.
-- Ctrl+P: in hồ sơ (vẫn lưu vào lịch sử).
+- Gộp ô như Word: kéo chuột từ ô này sang ô kia (hoặc bấm một ô rồi Shift + bấm ô khác)
+  -> bấm "Gộp ô" trên thanh hiện ra. Gộp được theo dòng, theo cột hoặc cả khối.
+  + Chữ trong các ô được gộp lại, bỏ ô trống và chữ trùng nhau.
+  + Bấm vào ô đã gộp -> "Tách ô" để trả lại như cũ. Esc để bỏ chọn.
+  + Không gộp cột STT (số thứ tự luôn đúng). Thêm dòng ở giữa vùng gộp thì ô gộp dài thêm;
+    xoá dòng thì ô gộp ngắn lại, chữ vẫn giữ.
+  + Gộp tên ở tờ trình: bảng thu hồi vẫn điền tên đó cho từng dòng.
+  + Ô gộp giữ nguyên khi in, lưu lịch sử và xuất Word.
+- Văn bản dài (nhiều thiết bị):
+  + Tự thu gọn để vừa 1 trang: giảm dần khoảng cách, chỗ ký, lề ô bảng, rồi cỡ chữ bảng
+    (nhỏ nhất 10) và cỡ chữ 13. Nhãn cạnh tên văn bản ghi "Đã thu gọn cho vừa 1 trang".
+    Tắt ở mục "Tuỳ chọn trình bày" nếu muốn giữ trình bày chuẩn.
+  + Thu gọn hết mức vẫn không vừa: giữ trình bày bình thường và chia trang ngay trên màn hình
+    (nhãn "2 trang"). Trang sau có lề trên/dưới/trái/phải như trang đầu, bảng lặp lại
+    dòng tiêu đề, không cắt đôi dòng bảng, ô gộp, đoạn văn; chữ ký luôn đi cùng dòng cuối.
+  + Bản in sang trang đúng chỗ đang thấy trên màn hình.
+- Ctrl+P: in hồ sơ (vẫn lưu vào lịch sử). Ở hộp thoại in để "Lề: Mặc định" (Margins: Default),
+  "Tỷ lệ: Mặc định"; lề trang đã đặt sẵn trên 2cm, dưới 2cm, trái 3cm, phải 2cm.
 
 XUẤT WORD
 - Nút "Xuất Word" (cạnh nút In): tải file .docx gồm đúng các văn bản đang chọn in,
