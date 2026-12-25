@@ -9,6 +9,16 @@ Cấu trúc file:
 - A4.css: định dạng biểu mẫu, giao diện soạn thảo (chỉ trên màn hình) và định dạng khi in.
 - A4.js: bảng điều khiển soạn hồ sơ (cấu hình mặc định nằm ở đầu file).
 
+TRANG DANH SÁCH (index.html)
+- "Nhập Excel" ở góc trên, hoặc kéo thả file .xlsx vào bất kỳ đâu trên trang.
+  Báo số đơn vị đã nhập và số dòng bị bỏ qua vì thiếu thông tin.
+- 4 thẻ tổng quan: số đơn vị, số hồ sơ đã in, số hồ sơ in trong tháng, lần in gần nhất.
+- Ô tìm kiếm (Ctrl+K hoặc phím /): tìm không cần gõ dấu; Esc để xoá.
+- Cột "Lần in gần nhất" cho biết đơn vị nào đã in hồ sơ (theo lịch sử).
+- "Soạn hồ sơ" (hoặc bấm đúp vào dòng) để mở cửa sổ soạn; các nút Lịch sử, Xuất Word,
+  In hồ sơ nằm ở thanh trên cùng của cửa sổ. Esc để đóng.
+- Trên điện thoại, danh sách hiện dạng thẻ.
+
 SOẠN HỒ SƠ (bảng điều khiển bên trái trang A4)
 - Thông tin đơn vị: lấy từ Excel, sửa được cho hồ sơ đang soạn.
   Bấm "Lưu vào danh sách" để giữ thay đổi cho các lần sau (nhập lại Excel sẽ ghi đè).

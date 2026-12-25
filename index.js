@@ -1,6 +1,8 @@
 const STORAGE_KEYS = {
   printerData: "printerData",
   selectedPrinter: "selectedPrinter",
+  // Tên file Excel và thời điểm nhập gần nhất (hiện ở đầu danh sách)
+  importInfo: "printerDataImport",
 };
 
 // Số dòng tiêu đề ở đầu sheet Excel cần bỏ qua
@@ -39,8 +41,58 @@ const HISTORY_SEARCH_FIELDS = [
 
 // Lịch sử được đọc một lần rồi giữ trong bộ nhớ, ô tìm kiếm chỉ lọc trên bản này
 let historyCache = [];
+// Danh sách đơn vị đang hiển thị (đọc từ localStorage)
+let listCache = [];
 
 const getElement = (id) => document.getElementById(id);
+
+const icon = (name, className = "icon") =>
+  `<svg class="${className}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+
+// So khớp tìm kiếm: không phân biệt hoa thường, có dấu hay không
+function searchKey(value) {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const pad2 = (value) => String(value).padStart(2, "0");
+
+function formatDay(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}/${date.getFullYear()}`;
+}
+
+function formatTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/* ---------- Thông báo nhỏ góc màn hình ---------- */
+
+const TOAST_ICONS = { success: "check", warning: "alert", error: "alert", info: "info" };
+
+function showToast(message, type = "info", duration = 4000) {
+  const stack = getElement("toastStack");
+  if (!stack) return;
+
+  const toast = document.createElement("div");
+  toast.className = `toast toast-${type}`;
+  toast.innerHTML = `${icon(TOAST_ICONS[type] || "info")}<span></span>`;
+  toast.querySelector("span").textContent = message;
+  stack.append(toast);
+
+  // Tối đa 3 thông báo cùng lúc
+  while (stack.children.length > 3) stack.firstElementChild.remove();
+  setTimeout(() => toast.classList.add("is-leaving"), duration);
+  setTimeout(() => toast.remove(), duration + 300);
+}
 
 function saveJson(key, value) {
   localStorage.setItem(key, JSON.stringify(value));
@@ -65,11 +117,8 @@ function escapeHtml(value) {
 }
 
 function formatDate(iso) {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const day = formatDay(iso);
+  return day ? `${day} ${formatTime(iso)}` : "";
 }
 
 function formatBytes(bytes) {
@@ -77,13 +126,6 @@ function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-}
-
-function normalizeText(value) {
-  return String(value ?? "")
-    .normalize("NFC")
-    .toLowerCase()
-    .trim();
 }
 
 /* =========================
@@ -119,10 +161,14 @@ function hasRequiredData(row) {
   return REQUIRED_FIELDS.every((field) => Boolean(row[field]));
 }
 
+const isExcelFile = (file) => /\.(xlsx|xls)$/i.test(file?.name || "");
+
 async function readExcelFile(file) {
   if (typeof XLSX === "undefined") {
-    alert(
+    showToast(
       "Chưa tải được thư viện đọc Excel. Kiểm tra kết nối mạng rồi tải lại trang.",
+      "error",
+      7000,
     );
     return;
   }
@@ -133,68 +179,219 @@ async function readExcelFile(file) {
     const sheet = workbook.Sheets[workbook.SheetNames[0]];
     const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
 
-    const dataRows = rows
+    const filledRows = rows
       .slice(EXCEL_HEADER_ROWS)
-      .map(mapExcelRow)
-      .filter(hasRequiredData);
+      .filter((row) => row?.some((cell) => String(cell ?? "").trim()));
+    const dataRows = filledRows.map(mapExcelRow).filter(hasRequiredData);
 
     if (!dataRows.length) {
-      alert("Không tìm thấy dòng dữ liệu hợp lệ nào trong file Excel.");
+      showToast(
+        "Không tìm thấy dòng dữ liệu hợp lệ nào trong file Excel (dữ liệu bắt đầu từ dòng 4, cột C → J).",
+        "error",
+        7000,
+      );
       return;
     }
 
     saveJson(STORAGE_KEYS.printerData, dataRows);
+    saveJson(STORAGE_KEYS.importInfo, {
+      fileName: file.name,
+      importedAt: new Date().toISOString(),
+    });
     renderTable(dataRows);
+
+    const skipped = filledRows.length - dataRows.length;
+    showToast(
+      `Đã nhập ${dataRows.length} đơn vị từ “${file.name}”` +
+        (skipped ? `, bỏ qua ${skipped} dòng thiếu thông tin.` : "."),
+      skipped ? "warning" : "success",
+      skipped ? 6000 : 4000,
+    );
   } catch (error) {
     console.error("Lỗi đọc file Excel", error);
-    alert("Không đọc được file Excel. Hãy kiểm tra lại file.");
+    showToast("Không đọc được file Excel. Hãy kiểm tra lại file.", "error", 6000);
   }
 }
 
+/* =========================
+   DANH SÁCH ĐƠN VỊ & TỔNG QUAN
+   ========================= */
+
 function renderTable(data) {
-  const tbody = document.querySelector("#printerTable tbody");
-  const fragment = document.createDocumentFragment();
+  listCache = Array.isArray(data) ? data : [];
+  renderList();
+  renderStats();
+}
 
-  data.forEach((row, index) => {
-    const tr = document.createElement("tr");
-
-    TABLE_FIELDS.forEach((field) => {
-      const td = document.createElement("td");
-      td.textContent = row[field];
-      tr.appendChild(td);
-    });
-
-    const actionTd = document.createElement("td");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Xuất hồ sơ";
-    button.addEventListener("click", () => openModal(row, index));
-    actionTd.appendChild(button);
-    tr.appendChild(actionTd);
-
-    fragment.appendChild(tr);
+// Lần in gần nhất của từng phòng ban (theo lịch sử)
+function lastPrintedByDepartment() {
+  const latest = new Map();
+  historyCache.forEach((item) => {
+    const key = searchKey(item.meta?.department);
+    const at = item.printedAt || item.createdAt;
+    if (key && at && (!latest.has(key) || at > latest.get(key).at)) {
+      latest.set(key, { at, count: item.printCount || 1 });
+    }
   });
+  return latest;
+}
 
-  tbody.replaceChildren(fragment);
+function formatDayMonth(day, month) {
+  const d = String(day ?? "").trim();
+  const m = String(month ?? "").trim();
+  if (!d && !m) return "";
+  return `${/^\d+$/.test(d) ? pad2(d) : d || "…"}/${/^\d+$/.test(m) ? pad2(m) : m || "…"}`;
+}
+
+function renderList() {
+  const tbody = document.querySelector("#printerTable tbody");
+  const keywordRaw = getElement("listSearch").value.trim();
+  const keyword = searchKey(keywordRaw);
+  const printed = lastPrintedByDepartment();
+
+  const rows = listCache
+    .map((row, index) => ({ row, index }))
+    .filter(
+      ({ row }) =>
+        !keyword ||
+        searchKey(TABLE_FIELDS.map((field) => row[field]).join(" ")).includes(keyword),
+    );
+
+  const hasData = listCache.length > 0;
+  getElement("listEmpty").hidden = hasData;
+  getElement("listTable").hidden = !hasData;
+  getElement("listSearch").closest(".search").hidden = !hasData;
+  getElement("listCount").textContent = keyword
+    ? `${rows.length} / ${listCache.length}`
+    : String(listCache.length);
+
+  const info = loadJson(STORAGE_KEYS.importInfo, null);
+  getElement("listSource").textContent =
+    hasData && info?.fileName
+      ? `Từ file “${info.fileName}” · nhập lúc ${formatDate(info.importedAt)}`
+      : "Bấm “Soạn hồ sơ” ở đơn vị cần lập hồ sơ.";
+
+  if (hasData && !rows.length) {
+    tbody.innerHTML = `<tr class="no-results"><td colspan="9">Không có đơn vị nào khớp “${escapeHtml(keywordRaw)}”.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = rows
+    .map(({ row, index }) => {
+      const department = escapeHtml(row.department);
+      const short = String(row.shortDepartment ?? "").trim();
+      const shortLine =
+        short && searchKey(short) !== searchKey(row.department)
+          ? `<div class="cell-sub">Ký: ${escapeHtml(short)}</div>`
+          : "";
+      const last = printed.get(searchKey(row.department));
+      const status = last
+        ? `<span class="status status-done" title="In lúc ${formatDate(last.at)}">${icon("check")}${formatDay(last.at)}</span>`
+        : `<span class="status status-none">Chưa in</span>`;
+
+      return `
+        <tr data-index="${index}">
+          <td class="col-index">${index + 1}</td>
+          <td class="col-dept"><div class="cell-main">${department}</div>${shortLine}</td>
+          <td data-label="Người đề nghị">${escapeHtml(row.requester)}</td>
+          <td data-label="Cán bộ">${escapeHtml(row.officer)}</td>
+          <td data-label="Đại diện đơn vị sử dụng">${escapeHtml(row.representative)}</td>
+          <td data-label="Nhân viên đại diện">${escapeHtml(row.representativeStaff)}</td>
+          <td data-label="Ngày thu hồi" class="nowrap">${formatDayMonth(row.daysW4, row.monthW4) || '<span class="cell-sub">—</span>'}</td>
+          <td data-label="Lần in gần nhất">${status}</td>
+          <td class="col-action">
+            <button type="button" class="btn btn-primary btn-sm" data-open="${index}">
+              ${icon("pen")}<span>Soạn hồ sơ</span>
+            </button>
+          </td>
+        </tr>`;
+    })
+    .join("");
+}
+
+function renderStats() {
+  const info = loadJson(STORAGE_KEYS.importInfo, null);
+  getElement("statUnits").textContent = String(listCache.length);
+  getElement("statUnitsHint").textContent = listCache.length
+    ? info?.fileName
+      ? `File: ${info.fileName}`
+      : "Đã có danh sách"
+    : "Chưa nhập file Excel";
+
+  const total = historyCache.length;
+  const prints = historyCache.reduce((sum, item) => sum + (item.printCount || 1), 0);
+  getElement("statPrinted").textContent = String(total);
+  getElement("statPrintedHint").textContent = total
+    ? `Tổng cộng ${prints} lần in`
+    : "Chưa in hồ sơ nào";
+
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+  const inMonth = historyCache.filter((item) => {
+    const date = new Date(item.printedAt || item.createdAt);
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}` === monthKey;
+  });
+  const units = new Set(inMonth.map((item) => searchKey(item.meta?.department)).filter(Boolean));
+  getElement("statMonthLabel").textContent = `In trong tháng ${pad2(now.getMonth() + 1)}/${now.getFullYear()}`;
+  getElement("statMonth").textContent = String(inMonth.length);
+  getElement("statMonthHint").textContent = inMonth.length
+    ? `${units.size} đơn vị`
+    : "Chưa có hồ sơ trong tháng";
+
+  const latest = historyCache.reduce((best, item) => {
+    const at = item.printedAt || item.createdAt;
+    return !best || at > (best.printedAt || best.createdAt) ? item : best;
+  }, null);
+  const latestAt = latest && (latest.printedAt || latest.createdAt);
+  getElement("statLast").textContent = latest ? formatDay(latestAt) : "—";
+  getElement("statLastHint").textContent = latest
+    ? `${formatTime(latestAt)} · ${latest.meta?.department || "Không rõ đơn vị"}`
+    : "Chưa in hồ sơ nào";
+
+  const badge = getElement("historyBadge");
+  badge.hidden = !total;
+  badge.textContent = String(total);
+}
+
+// Đọc lại lịch sử (không giải nén) để cập nhật tổng quan và cột "Lần in gần nhất"
+async function loadHistorySummary() {
+  try {
+    historyCache = await HistoryStore.list();
+  } catch (error) {
+    console.error("Không đọc được lịch sử", error);
+    historyCache = [];
+  }
+  renderList();
+  renderStats();
 }
 
 function loadDataFromLocalStorage() {
-  const data = loadJson(STORAGE_KEYS.printerData, []);
-  if (data.length) renderTable(data);
+  renderTable(loadJson(STORAGE_KEYS.printerData, []) || []);
 }
 
 /* =========================
    MODAL IN HỒ SƠ
    ========================= */
 
+function setModalOpen(modalId, open) {
+  getElement(modalId).classList.toggle("active", open);
+  document.body.classList.toggle(
+    "modal-open",
+    Boolean(document.querySelector(".modal.active")),
+  );
+}
+
 // _index giúp trang A4 lưu ngược thay đổi vào đúng dòng của danh sách
 function openModal(selectedData, index) {
   saveJson(STORAGE_KEYS.selectedPrinter, { ...selectedData, _index: index });
-  getElement("modalTitle").textContent = selectedData.department
-    ? `Soạn hồ sơ – ${selectedData.department}`
-    : "Soạn hồ sơ";
+  getElement("modalSubtitle").textContent = [
+    selectedData.department,
+    selectedData.requester && `Người đề nghị: ${selectedData.requester}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   getElement("modalIframe").src = "A4.html";
-  getElement("modal").classList.add("active");
+  setModalOpen("modal", true);
 }
 
 function closeModal() {
@@ -205,7 +402,7 @@ function closeModal() {
     return;
   }
 
-  getElement("modal").classList.remove("active");
+  setModalOpen("modal", false);
   getElement("modalIframe").src = "about:blank";
 }
 
@@ -326,16 +523,17 @@ function getSelectedMeta() {
 async function saveSnapshotToHistory(html) {
   try {
     await HistoryStore.add({ meta: getSelectedMeta(), html });
+    await loadHistorySummary();
   } catch (error) {
     console.error("Không lưu được lịch sử", error);
-    alert("Không lưu được hồ sơ vào lịch sử: " + error.message);
+    showToast("Không lưu được hồ sơ vào lịch sử: " + error.message, "error", 7000);
   }
 }
 
 function printIframe() {
   const doc = getIframeDocument();
   if (doc?.readyState !== "complete" || !doc.body?.children.length) {
-    alert("Hồ sơ chưa tải xong, vui lòng đợi một chút rồi bấm in lại.");
+    showToast("Hồ sơ chưa tải xong, vui lòng đợi một chút rồi bấm in lại.", "warning");
     return;
   }
 
@@ -384,26 +582,33 @@ function buildWordTitle(meta) {
   return ["Hồ sơ sửa chữa", meta?.department].filter(Boolean).join(" - ");
 }
 
+// Nút đang chạy việc: khoá lại, đổi chữ (giữ biểu tượng), xong thì trả như cũ
 async function withBusyButton(button, label, task) {
-  const original = button.textContent;
+  const original = button.innerHTML;
+  const text = button.querySelector("span:not(.count-badge)");
   button.disabled = true;
-  button.textContent = label;
+  button.classList.add("is-busy");
+  if (text) text.textContent = label;
+  else button.textContent = label;
   try {
     return await task();
   } finally {
     button.disabled = false;
-    button.textContent = original;
+    button.classList.remove("is-busy");
+    button.innerHTML = original;
   }
 }
 
 async function downloadWord(html, meta, date) {
   try {
     const blob = await DocxExport.fromHtml(html, { title: buildWordTitle(meta) });
-    downloadFile(blob, buildWordFileName(meta, date), DocxExport.MIME);
+    const fileName = buildWordFileName(meta, date);
+    downloadFile(blob, fileName, DocxExport.MIME);
+    showToast(`Đã tải file Word “${fileName}”.`, "success");
     return true;
   } catch (error) {
     console.error("Lỗi xuất Word", error);
-    alert("Không xuất được file Word: " + error.message);
+    showToast("Không xuất được file Word: " + error.message, "error", 7000);
     return false;
   }
 }
@@ -412,17 +617,17 @@ async function downloadWord(html, meta, date) {
 async function exportWord() {
   const doc = getIframeDocument();
   if (doc?.readyState !== "complete" || !doc.body?.children.length) {
-    alert("Hồ sơ chưa tải xong, vui lòng đợi một chút rồi bấm xuất lại.");
+    showToast("Hồ sơ chưa tải xong, vui lòng đợi một chút rồi bấm xuất lại.", "warning");
     return;
   }
   if (!doc.querySelector(".page:not(.is-excluded)")) {
-    alert('Chưa chọn văn bản nào. Hãy tích chọn ở mục "Văn bản cần in".');
+    showToast('Chưa chọn văn bản nào. Hãy tích chọn ở mục "Văn bản cần in".', "warning", 6000);
     return;
   }
 
   const button = getElement("btnExportWord");
   getEditor()?.layout?.();
-  await withBusyButton(button, "Đang xuất...", async () => {
+  await withBusyButton(button, "Đang xuất…", async () => {
     const saved = await downloadWord(createSnapshotHTML(doc), getSelectedMeta());
     // Nội dung đã nằm trong file Word -> đóng cửa sổ không cần hỏi lại
     if (saved) getEditor()?.markSaved();
@@ -431,10 +636,10 @@ async function exportWord() {
 
 async function exportHistoryWord(id, button) {
   const item = findHistoryItem(id);
-  await withBusyButton(button, "Đang xuất...", async () => {
+  await withBusyButton(button, "Đang xuất…", async () => {
     const html = await loadHistoryHtml(id);
     if (!html) {
-      alert("Không tìm thấy hồ sơ.");
+      showToast("Không tìm thấy hồ sơ.", "error");
       return;
     }
     await downloadWord(
@@ -450,13 +655,13 @@ async function exportHistoryWord(id, button) {
    ========================= */
 
 async function openHistoryModal() {
-  getElement("historyModal").classList.add("active");
+  setModalOpen("historyModal", true);
   getElement("historySearch").focus();
   await refreshHistory();
 }
 
 function closeHistoryModal() {
-  getElement("historyModal").classList.remove("active");
+  setModalOpen("historyModal", false);
 }
 
 async function refreshHistory() {
@@ -465,13 +670,20 @@ async function refreshHistory() {
   } catch (error) {
     console.error("Không đọc được lịch sử", error);
     historyCache = [];
-    getElement("historyList").innerHTML =
-      `<p class="empty-state">Không đọc được lịch sử: ${escapeHtml(error.message)}</p>`;
+    getElement("historyList").innerHTML = `
+      <div class="empty-state">
+        <span class="empty-icon">${icon("alert")}</span>
+        <h3>Không đọc được lịch sử</h3>
+        <p>${escapeHtml(error.message)}</p>
+      </div>`;
     return;
   }
 
   renderHistoryList();
   renderHistorySummary();
+  // Tổng quan và cột "Lần in gần nhất" ở trang chính dùng chung dữ liệu này
+  renderList();
+  renderStats();
 }
 
 async function renderHistorySummary() {
@@ -481,7 +693,7 @@ async function renderHistorySummary() {
   const estimate = await HistoryStore.estimateUsage().catch(() => null);
   if (estimate?.quota) {
     parts.push(
-      `đã dùng ${formatBytes(estimate.usage)} / ${formatBytes(estimate.quota)}`,
+      `đã dùng ${formatBytes(estimate.usage)} / ${formatBytes(estimate.quota)} bộ nhớ trình duyệt`,
     );
   }
 
@@ -489,11 +701,11 @@ async function renderHistorySummary() {
 }
 
 function getFilteredHistory() {
-  const keyword = normalizeText(getElement("historySearch").value);
+  const keyword = searchKey(getElement("historySearch").value);
   if (!keyword) return historyCache;
 
   return historyCache.filter((item) =>
-    normalizeText(
+    searchKey(
       HISTORY_SEARCH_FIELDS.map((field) => item.meta?.[field]).join(" "),
     ).includes(keyword),
   );
@@ -505,30 +717,46 @@ function renderHistoryList() {
 
   if (!history.length) {
     container.innerHTML = historyCache.length
-      ? `<p class="empty-state">Không có hồ sơ nào khớp từ khoá.</p>`
-      : `<p class="empty-state">Chưa có lịch sử nào.</p>`;
+      ? `<div class="empty-state">
+           <span class="empty-icon">${icon("search")}</span>
+           <h3>Không có hồ sơ nào khớp từ khoá</h3>
+           <p>Thử tìm theo tên phòng ban, người đề nghị hoặc cán bộ.</p>
+         </div>`
+      : `<div class="empty-state">
+           <span class="empty-icon">${icon("history")}</span>
+           <h3>Chưa có hồ sơ nào được in</h3>
+           <p>Mỗi lần bấm “In hồ sơ”, bản đang in được lưu vào đây để xem, in lại hoặc xuất Word sau này.</p>
+         </div>`;
     return;
   }
 
   const rows = history
     .map((item, index) => {
-      const printInfo =
+      const id = escapeHtml(item.id);
+      const times =
         item.printCount > 1
-          ? `<div class="muted">In ${item.printCount} lần, gần nhất ${formatDate(item.printedAt)}</div>`
+          ? `<span class="times-badge" title="In lần gần nhất ${formatDate(item.printedAt)}">In ${item.printCount} lần</span>`
           : "";
 
       return `
         <tr>
-          <td>${index + 1}</td>
-          <td>${formatDate(item.createdAt)}${printInfo}</td>
-          <td>${escapeHtml(item.meta?.department)}</td>
+          <td class="col-index">${index + 1}</td>
+          <td>
+            <div class="cell-main nowrap">${formatDay(item.createdAt)}${times}</div>
+            <div class="cell-sub">${formatTime(item.createdAt)}${
+              item.printCount > 1 ? ` · gần nhất ${formatDate(item.printedAt)}` : ""
+            }</div>
+          </td>
+          <td><div class="cell-main">${escapeHtml(item.meta?.department)}</div></td>
           <td>${escapeHtml(item.meta?.requester)}</td>
           <td>${escapeHtml(item.meta?.officer)}</td>
-          <td class="actions">
-            <button type="button" data-action="view" data-id="${escapeHtml(item.id)}">Xem</button>
-            <button type="button" data-action="reprint" data-id="${escapeHtml(item.id)}">In lại</button>
-            <button type="button" class="btn-secondary" data-action="word" data-id="${escapeHtml(item.id)}" title="Tải file Word (.docx)">Word</button>
-            <button type="button" class="btn-danger" data-action="delete" data-id="${escapeHtml(item.id)}">Xoá</button>
+          <td class="col-action">
+            <div class="row-actions">
+              <button type="button" class="btn btn-secondary btn-sm" data-action="view" data-id="${id}" title="Mở hồ sơ ở tab mới">${icon("eye")}<span>Xem</span></button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="reprint" data-id="${id}" title="In lại hồ sơ này">${icon("printer")}<span>In lại</span></button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="word" data-id="${id}" title="Tải file Word (.docx)">${icon("word")}<span>Word</span></button>
+              <button type="button" class="icon-btn icon-btn-danger" data-action="delete" data-id="${id}" title="Xoá hồ sơ này" aria-label="Xoá hồ sơ">${icon("trash")}</button>
+            </div>
           </td>
         </tr>
       `;
@@ -536,15 +764,15 @@ function renderHistoryList() {
     .join("");
 
   container.innerHTML = `
-    <table>
+    <table class="data-table">
       <thead>
         <tr>
-          <th>STT</th>
+          <th class="col-index">#</th>
           <th>Thời gian in</th>
           <th>Phòng ban</th>
           <th>Người đề nghị</th>
           <th>Cán bộ</th>
-          <th>Thao tác</th>
+          <th class="col-action">Thao tác</th>
         </tr>
       </thead>
       <tbody>${rows}</tbody>
@@ -657,14 +885,18 @@ async function viewHistory(id) {
   // Mở cửa sổ trước khi chờ dữ liệu để trình duyệt không coi là popup tự bật
   const win = window.open("", "_blank");
   if (!win) {
-    alert("Trình duyệt đang chặn cửa sổ bật lên. Hãy cho phép popup cho trang này.");
+    showToast(
+      "Trình duyệt đang chặn cửa sổ bật lên. Hãy cho phép popup cho trang này.",
+      "warning",
+      7000,
+    );
     return;
   }
 
   const html = await loadHistoryHtml(id);
   if (!html) {
     win.close();
-    alert("Không tìm thấy hồ sơ.");
+    showToast("Không tìm thấy hồ sơ.", "error");
     return;
   }
 
@@ -721,10 +953,10 @@ function loadPrintFrame(html) {
 }
 
 async function reprintHistory(id, button) {
-  await withBusyButton(button, "Đang in...", async () => {
+  await withBusyButton(button, "Đang in…", async () => {
     const html = await loadHistoryHtml(id);
     if (!html) {
-      alert("Không tìm thấy hồ sơ.");
+      showToast("Không tìm thấy hồ sơ.", "error");
       return;
     }
 
@@ -736,16 +968,21 @@ async function reprintHistory(id, button) {
       frame.contentWindow.print();
     } catch (error) {
       console.error("Lỗi in lại hồ sơ", error);
-      alert("Không in lại được hồ sơ: " + error.message);
+      showToast("Không in lại được hồ sơ: " + error.message, "error", 7000);
     }
   });
 }
 
 async function deleteHistory(id) {
-  if (!confirm("Bạn có chắc muốn xoá bản ghi này không?")) return;
+  const item = findHistoryItem(id);
+  const label = item
+    ? `hồ sơ ${item.meta?.department || ""} in lúc ${formatDate(item.createdAt)}`.replace(/\s+/g, " ")
+    : "bản ghi này";
+  if (!confirm(`Bạn có chắc muốn xoá ${label} không?`)) return;
 
   await HistoryStore.remove(id);
   await refreshHistory();
+  showToast("Đã xoá hồ sơ khỏi lịch sử.", "success");
 }
 
 async function clearHistory() {
@@ -760,6 +997,7 @@ async function clearHistory() {
 
   await HistoryStore.clear();
   await refreshHistory();
+  showToast("Đã xoá toàn bộ lịch sử.", "success");
 }
 
 function downloadFile(content, fileName, type) {
@@ -775,27 +1013,30 @@ function downloadFile(content, fileName, type) {
 async function exportHistoryJson() {
   const history = await HistoryStore.exportAll();
   if (!history.length) {
-    alert("Chưa có dữ liệu lịch sử.");
+    showToast("Chưa có dữ liệu lịch sử để sao lưu.", "warning");
     return;
   }
 
-  const today = new Date().toISOString().slice(0, 10);
-  downloadFile(
-    JSON.stringify(history),
-    `lich-su-ho-so-da-in-${today}.json`,
-    "application/json;charset=utf-8",
-  );
+  const today = formatLocalDate(new Date());
+  const fileName = `lich-su-ho-so-da-in-${today}.json`;
+  downloadFile(JSON.stringify(history), fileName, "application/json;charset=utf-8");
+  showToast(`Đã sao lưu ${history.length} hồ sơ vào “${fileName}”.`, "success");
 }
 
 async function importHistoryJson(file) {
   try {
     const records = JSON.parse(await file.text());
     const imported = await HistoryStore.importAll(records);
-    alert(`Đã nhập ${imported} hồ sơ (bỏ qua hồ sơ đã có).`);
     await refreshHistory();
+    showToast(
+      imported
+        ? `Đã nhập ${imported} hồ sơ (bỏ qua hồ sơ đã có).`
+        : "Không có hồ sơ mới: tất cả đã có trong lịch sử.",
+      imported ? "success" : "info",
+    );
   } catch (error) {
     console.error("Lỗi nhập file sao lưu", error);
-    alert("File sao lưu không hợp lệ.");
+    showToast("File sao lưu không hợp lệ.", "error");
   }
 }
 
@@ -847,9 +1088,50 @@ function bindEvents() {
     else if (action === "delete") deleteHistory(id);
   });
 
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeTopModal();
+  // Danh sách đơn vị: nút "Soạn hồ sơ", bấm đúp vào dòng cũng mở
+  const listBody = document.querySelector("#printerTable tbody");
+  listBody.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-open]");
+    if (!button) return;
+    const index = Number(button.dataset.open);
+    if (listCache[index]) openModal(listCache[index], index);
   });
+  listBody.addEventListener("dblclick", (event) => {
+    const row = event.target.closest("tr[data-index]");
+    if (!row || event.target.closest("button")) return;
+    const index = Number(row.dataset.index);
+    if (listCache[index]) openModal(listCache[index], index);
+  });
+
+  const listSearch = getElement("listSearch");
+  listSearch.addEventListener("input", renderList);
+  listSearch.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && listSearch.value) {
+      event.stopPropagation();
+      listSearch.value = "";
+      renderList();
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closeTopModal();
+      return;
+    }
+
+    // Ctrl+K hoặc "/" để tìm trong danh sách (khi không mở cửa sổ nào)
+    const typing = event.target.closest?.("input, textarea, [contenteditable='true']");
+    const isFind =
+      ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") ||
+      (event.key === "/" && !typing);
+    if (isFind && !document.querySelector(".modal.active")) {
+      event.preventDefault();
+      listSearch.focus();
+      listSearch.select();
+    }
+  });
+
+  bindFileDrop();
 
   // Tin nhắn từ trang A4 trong iframe (Ctrl+P, lưu thay đổi vào danh sách)
   window.addEventListener("message", (event) => {
@@ -863,14 +1145,51 @@ function bindEvents() {
   });
 }
 
+// Kéo thả file Excel vào bất kỳ đâu trên trang để nhập danh sách
+function bindFileDrop() {
+  const overlay = getElement("dropOverlay");
+  let depth = 0;
+  const hasFiles = (event) => [...(event.dataTransfer?.types || [])].includes("Files");
+  const hide = () => {
+    depth = 0;
+    overlay.hidden = true;
+  };
+
+  document.addEventListener("dragenter", (event) => {
+    if (!hasFiles(event) || document.querySelector(".modal.active")) return;
+    event.preventDefault();
+    depth += 1;
+    overlay.hidden = false;
+  });
+  document.addEventListener("dragover", (event) => {
+    if (hasFiles(event) && !overlay.hidden) event.preventDefault();
+  });
+  document.addEventListener("dragleave", () => {
+    depth = Math.max(0, depth - 1);
+    if (!depth) overlay.hidden = true;
+  });
+  document.addEventListener("drop", (event) => {
+    if (overlay.hidden) return;
+    event.preventDefault();
+    hide();
+    const file = event.dataTransfer.files[0];
+    if (isExcelFile(file)) readExcelFile(file);
+    else showToast("Chỉ nhận file Excel (.xlsx, .xls).", "warning");
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   bindEvents();
   loadDataFromLocalStorage();
+  loadHistorySummary();
 
   HistoryStore.requestPersistence();
   HistoryStore.migrateLegacy()
     .then((count) => {
-      if (count) console.info(`Đã chuyển ${count} hồ sơ lịch sử cũ sang IndexedDB.`);
+      if (count) {
+        console.info(`Đã chuyển ${count} hồ sơ lịch sử cũ sang IndexedDB.`);
+        loadHistorySummary();
+      }
     })
     .catch((error) => console.error("Lỗi chuyển lịch sử cũ", error));
 });

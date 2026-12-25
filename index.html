@@ -4,87 +4,336 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Quản lý sửa chữa TTHK</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e3a8a'/%3E%3Cpath d='M19.6 8.4a1.3 1.3 0 0 0 0 1.9l2.1 2.1a1.3 1.3 0 0 0 1.9 0l3-3a8 8 0 0 1-10.6 10.6l-6.9 6.9a2.8 2.8 0 0 1-4-4l6.9-6.9A8 8 0 0 1 22.6 5.4z' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
     <link rel="stylesheet" href="./index.css" />
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   </head>
   <body>
-    <div class="header">
-      <h2>Quản lý sửa chữa</h2>
-      <div class="toolbar">
-        <input type="file" id="fileInput" accept=".xlsx, .xls" />
-        <button type="button" id="btnHeaderHistory" class="btn-secondary">
-          Lịch sử đã in
-        </button>
+    <!-- Biểu tượng dùng chung (nét vẽ kiểu Lucide), gọi bằng <svg><use href="#i-..."/></svg> -->
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <symbol id="i-wrench" viewBox="0 0 24 24">
+          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+        </symbol>
+        <symbol id="i-sheet" viewBox="0 0 24 24">
+          <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+          <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+          <path d="M8 13h2" /><path d="M14 13h2" /><path d="M8 17h2" /><path d="M14 17h2" />
+        </symbol>
+        <symbol id="i-upload" viewBox="0 0 24 24">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <path d="m17 8-5-5-5 5" /><path d="M12 3v12" />
+        </symbol>
+        <symbol id="i-download" viewBox="0 0 24 24">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <path d="m7 10 5 5 5-5" /><path d="M12 15V3" />
+        </symbol>
+        <symbol id="i-history" viewBox="0 0 24 24">
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+          <path d="M3 3v5h5" /><path d="M12 7v5l4 2" />
+        </symbol>
+        <symbol id="i-printer" viewBox="0 0 24 24">
+          <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+          <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" />
+          <rect x="6" y="14" width="12" height="8" rx="1" />
+        </symbol>
+        <symbol id="i-word" viewBox="0 0 24 24">
+          <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+          <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+          <path d="m8 12 1.5 6 2.5-4.5 2.5 4.5 1.5-6" />
+        </symbol>
+        <symbol id="i-pen" viewBox="0 0 24 24">
+          <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+          <path d="M18.38 2.62a1 1 0 0 1 3 3l-9.01 9.02a2 2 0 0 1-.86.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.86z" />
+        </symbol>
+        <symbol id="i-x" viewBox="0 0 24 24">
+          <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+        </symbol>
+        <symbol id="i-search" viewBox="0 0 24 24">
+          <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
+        </symbol>
+        <symbol id="i-trash" viewBox="0 0 24 24">
+          <path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+          <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+        </symbol>
+        <symbol id="i-eye" viewBox="0 0 24 24">
+          <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+          <circle cx="12" cy="12" r="3" />
+        </symbol>
+        <symbol id="i-building" viewBox="0 0 24 24">
+          <path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z" />
+          <path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" />
+          <path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2" />
+          <path d="M10 6h4" /><path d="M10 10h4" /><path d="M10 14h4" /><path d="M10 18h4" />
+        </symbol>
+        <symbol id="i-file-check" viewBox="0 0 24 24">
+          <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+          <path d="M14 2v4a2 2 0 0 0 2 2h4" /><path d="m9 15 2 2 4-4" />
+        </symbol>
+        <symbol id="i-calendar" viewBox="0 0 24 24">
+          <path d="M8 2v4" /><path d="M16 2v4" />
+          <rect width="18" height="18" x="3" y="4" rx="2" /><path d="M3 10h18" />
+        </symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 24 24">
+          <path d="M20 6 9 17l-5-5" />
+        </symbol>
+        <symbol id="i-alert" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10" /><path d="M12 8v4" /><path d="M12 16h.01" />
+        </symbol>
+        <symbol id="i-info" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" />
+        </symbol>
+      </defs>
+    </svg>
+
+    <header class="hero">
+      <div class="app-bar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="icon"><use href="#i-wrench" /></svg>
+          </span>
+          <div class="brand-text">
+            <h1 class="brand-title">Quản lý sửa chữa</h1>
+            <p class="brand-sub">Trung tâm Thông báo tin tức hàng không</p>
+          </div>
+        </div>
+
+        <div class="app-actions">
+          <button type="button" id="btnHeaderHistory" class="btn btn-on-dark">
+            <svg class="icon" aria-hidden="true"><use href="#i-history" /></svg>
+            <span class="btn-label">Lịch sử đã in</span>
+            <span id="historyBadge" class="count-badge" hidden></span>
+          </button>
+          <label class="btn btn-light" for="fileInput" title="Chọn file Excel danh sách đơn vị (.xlsx, .xls)">
+            <svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg>
+            <span class="btn-label">Nhập Excel</span>
+          </label>
+          <input type="file" id="fileInput" class="visually-hidden" accept=".xlsx, .xls" />
+        </div>
+      </div>
+
+      <div class="hero-text">
+        <h2>Hồ sơ sửa chữa vật tư, thiết bị</h2>
+        <p>
+          Nhập danh sách đơn vị từ Excel, chọn đơn vị để soạn tờ trình và các biên bản,
+          in hoặc xuất Word. Mỗi lần in được lưu lại trong lịch sử.
+        </p>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="stats" aria-label="Tổng quan">
+        <article class="stat">
+          <span class="stat-icon tone-blue" aria-hidden="true">
+            <svg class="icon"><use href="#i-building" /></svg>
+          </span>
+          <div class="stat-body">
+            <p class="stat-label">Đơn vị trong danh sách</p>
+            <p class="stat-value" id="statUnits">0</p>
+            <p class="stat-hint" id="statUnitsHint">Chưa nhập file Excel</p>
+          </div>
+        </article>
+        <article class="stat">
+          <span class="stat-icon tone-green" aria-hidden="true">
+            <svg class="icon"><use href="#i-file-check" /></svg>
+          </span>
+          <div class="stat-body">
+            <p class="stat-label">Hồ sơ đã in</p>
+            <p class="stat-value" id="statPrinted">0</p>
+            <p class="stat-hint" id="statPrintedHint">Chưa in hồ sơ nào</p>
+          </div>
+        </article>
+        <article class="stat">
+          <span class="stat-icon tone-violet" aria-hidden="true">
+            <svg class="icon"><use href="#i-calendar" /></svg>
+          </span>
+          <div class="stat-body">
+            <p class="stat-label" id="statMonthLabel">In trong tháng này</p>
+            <p class="stat-value" id="statMonth">0</p>
+            <p class="stat-hint" id="statMonthHint">&nbsp;</p>
+          </div>
+        </article>
+        <article class="stat">
+          <span class="stat-icon tone-amber" aria-hidden="true">
+            <svg class="icon"><use href="#i-clock" /></svg>
+          </span>
+          <div class="stat-body">
+            <p class="stat-label">Lần in gần nhất</p>
+            <p class="stat-value stat-value-sm" id="statLast">—</p>
+            <p class="stat-hint" id="statLastHint">&nbsp;</p>
+          </div>
+        </article>
+      </section>
+
+      <section class="card" aria-labelledby="listTitle">
+        <div class="card-head">
+          <div class="card-heading">
+            <h2 class="card-title" id="listTitle">
+              Danh sách đơn vị
+              <span class="chip" id="listCount">0</span>
+            </h2>
+            <p class="card-sub" id="listSource">
+              Bấm “Soạn hồ sơ” ở đơn vị cần lập hồ sơ.
+            </p>
+          </div>
+          <label class="search">
+            <svg class="icon" aria-hidden="true"><use href="#i-search" /></svg>
+            <input
+              id="listSearch"
+              type="search"
+              placeholder="Tìm phòng ban, người đề nghị, cán bộ…"
+              aria-label="Tìm trong danh sách đơn vị"
+              autocomplete="off"
+            />
+            <kbd class="search-kbd">Ctrl K</kbd>
+          </label>
+        </div>
+
+        <div class="table-wrapper" id="listTable">
+          <table id="printerTable" class="data-table">
+            <thead>
+              <tr>
+                <th class="col-index">#</th>
+                <th>Phòng ban</th>
+                <th>Người đề nghị</th>
+                <th>Cán bộ</th>
+                <th>Đại diện đơn vị sử dụng</th>
+                <th>Nhân viên đại diện</th>
+                <th title="Ngày, tháng trên biên bản thu hồi">Ngày thu hồi</th>
+                <th>Lần in gần nhất</th>
+                <th class="col-action"><span class="visually-hidden">Thao tác</span></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <div class="empty-state" id="listEmpty" hidden>
+          <span class="empty-icon" aria-hidden="true">
+            <svg class="icon"><use href="#i-sheet" /></svg>
+          </span>
+          <h3>Chưa có danh sách đơn vị</h3>
+          <p>
+            Nhập file Excel danh sách (dữ liệu từ dòng 4, các cột C → J: phòng ban, tên đơn vị
+            ở chỗ ký, người đề nghị, cán bộ, đại diện, nhân viên đại diện, ngày, tháng).
+          </p>
+          <label class="btn btn-primary" for="fileInput">
+            <svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg>
+            Chọn file Excel
+          </label>
+          <p class="empty-note">hoặc kéo thả file vào bất kỳ đâu trên trang</p>
+        </div>
+      </section>
+
+      <footer class="app-footer">
+        Danh sách và lịch sử lưu ngay trên trình duyệt này. Nên “Xuất sao lưu” lịch sử
+        định kỳ hoặc trước khi đổi máy.
+      </footer>
+    </main>
+
+    <div class="drop-overlay" id="dropOverlay" hidden>
+      <div class="drop-box">
+        <svg class="icon" aria-hidden="true"><use href="#i-sheet" /></svg>
+        <strong>Thả file Excel để nhập danh sách</strong>
+        <span>Danh sách hiện tại sẽ được thay bằng file mới</span>
       </div>
     </div>
 
-    <div class="table-wrapper">
-      <table id="printerTable">
-        <thead>
-          <tr>
-            <th>Phòng ban</th>
-            <th>Phòng viết tắt</th>
-            <th>Người đề nghị</th>
-            <th>Cán bộ</th>
-            <th>Đại diện đơn vị sử dụng</th>
-            <th>Đại diện đơn vị sử dụng nhân viên</th>
-            <th>Ngày</th>
-            <th>Tháng</th>
-            <th>Hành động</th>
-          </tr>
-        </thead>
-        <tbody></tbody>
-      </table>
-    </div>
+    <div class="toast-stack" id="toastStack" role="status" aria-live="polite"></div>
 
-    <div id="modal" class="modal">
-      <h3 id="modalTitle">Soạn hồ sơ</h3>
-      <iframe id="modalIframe" src="" title="Hồ sơ A4"></iframe>
-      <div class="modal-actions">
-        <button type="button" id="btnHistory" class="btn-secondary">
-          Lịch sử
-        </button>
-        <button
-          type="button"
-          id="btnExportWord"
-          class="btn-secondary"
-          title="Tải file Word (.docx) của các văn bản đang chọn in"
-        >
-          Xuất Word
-        </button>
-        <button type="button" id="btnPrint">In hồ sơ</button>
-        <button type="button" id="btnCloseModal" class="btn-secondary">
-          Đóng
-        </button>
+    <div id="modal" class="modal modal-editor" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-panel">
+        <div class="modal-head">
+          <div class="modal-heading">
+            <span class="modal-icon" aria-hidden="true">
+              <svg class="icon"><use href="#i-pen" /></svg>
+            </span>
+            <div class="modal-heading-text">
+              <h3 id="modalTitle">Soạn hồ sơ</h3>
+              <p class="modal-sub" id="modalSubtitle"></p>
+            </div>
+          </div>
+          <div class="modal-actions">
+            <button type="button" id="btnHistory" class="btn btn-ghost" title="Lịch sử hồ sơ đã in">
+              <svg class="icon" aria-hidden="true"><use href="#i-history" /></svg>
+              <span class="btn-label">Lịch sử</span>
+            </button>
+            <button
+              type="button"
+              id="btnExportWord"
+              class="btn btn-secondary"
+              title="Tải file Word (.docx) của các văn bản đang chọn in"
+            >
+              <svg class="icon" aria-hidden="true"><use href="#i-word" /></svg>
+              <span class="btn-label">Xuất Word</span>
+            </button>
+            <button type="button" id="btnPrint" class="btn btn-primary" title="In hồ sơ (Ctrl + P)">
+              <svg class="icon" aria-hidden="true"><use href="#i-printer" /></svg>
+              <span>In hồ sơ</span>
+            </button>
+            <span class="divider" aria-hidden="true"></span>
+            <button type="button" id="btnCloseModal" class="icon-btn" title="Đóng (Esc)" aria-label="Đóng">
+              <svg class="icon" aria-hidden="true"><use href="#i-x" /></svg>
+            </button>
+          </div>
+        </div>
+        <iframe id="modalIframe" src="" title="Hồ sơ A4"></iframe>
       </div>
     </div>
 
-    <div id="historyModal" class="modal">
-      <h3>
-        Lịch sử hồ sơ đã in
-        <span id="historySummary" class="muted"></span>
-      </h3>
-      <div class="toolbar history-toolbar">
-        <input
-          id="historySearch"
-          type="text"
-          placeholder="Tìm theo phòng ban, người đề nghị, cán bộ..."
-        />
-        <button type="button" id="btnExportHistory" class="btn-secondary">
-          Xuất sao lưu
-        </button>
-        <button type="button" id="btnImportHistory" class="btn-secondary">
-          Nhập sao lưu
-        </button>
-        <input id="historyImportInput" type="file" accept=".json" hidden />
-        <button type="button" id="btnClearHistory" class="btn-danger">
-          Xoá toàn bộ
-        </button>
-        <button type="button" id="btnCloseHistory" class="btn-secondary">
-          Đóng
-        </button>
+    <div id="historyModal" class="modal modal-history" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+      <div class="modal-panel">
+        <div class="modal-head">
+          <div class="modal-heading">
+            <span class="modal-icon" aria-hidden="true">
+              <svg class="icon"><use href="#i-history" /></svg>
+            </span>
+            <div class="modal-heading-text">
+              <h3 id="historyTitle">Lịch sử hồ sơ đã in</h3>
+              <p class="modal-sub" id="historySummary"></p>
+            </div>
+          </div>
+          <button type="button" id="btnCloseHistory" class="icon-btn" title="Đóng (Esc)" aria-label="Đóng">
+            <svg class="icon" aria-hidden="true"><use href="#i-x" /></svg>
+          </button>
+        </div>
+
+        <div class="history-toolbar">
+          <label class="search">
+            <svg class="icon" aria-hidden="true"><use href="#i-search" /></svg>
+            <input
+              id="historySearch"
+              type="search"
+              placeholder="Tìm theo phòng ban, người đề nghị, cán bộ…"
+              aria-label="Tìm trong lịch sử"
+              autocomplete="off"
+            />
+          </label>
+          <div class="toolbar-group">
+            <button type="button" id="btnExportHistory" class="btn btn-secondary" title="Tải toàn bộ lịch sử ra file .json">
+              <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>
+              <span class="btn-label">Xuất sao lưu</span>
+            </button>
+            <button type="button" id="btnImportHistory" class="btn btn-secondary" title="Nhập lịch sử từ file sao lưu .json">
+              <svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg>
+              <span class="btn-label">Nhập sao lưu</span>
+            </button>
+            <input id="historyImportInput" type="file" accept=".json" hidden />
+            <button type="button" id="btnClearHistory" class="btn btn-danger-ghost">
+              <svg class="icon" aria-hidden="true"><use href="#i-trash" /></svg>
+              <span class="btn-label">Xoá toàn bộ</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="historyList" class="history-list"></div>
       </div>
-      <div id="historyList"></div>
     </div>
 
     <script src="./history-store.js"></script>
