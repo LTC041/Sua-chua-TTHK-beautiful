@@ -49,6 +49,10 @@
           <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
           <path d="M18.38 2.62a1 1 0 0 1 3 3l-9.01 9.02a2 2 0 0 1-.86.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.86z" />
         </symbol>
+        <symbol id="i-save" viewBox="0 0 24 24">
+          <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
+          <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" /><path d="M7 3v4a1 1 0 0 0 1 1h7" />
+        </symbol>
         <symbol id="i-x" viewBox="0 0 24 24">
           <path d="M18 6 6 18" /><path d="m6 6 12 12" />
         </symbol>
@@ -255,7 +259,10 @@
               <svg class="icon"><use href="#i-pen" /></svg>
             </span>
             <div class="modal-heading-text">
-              <h3 id="modalTitle">Soạn hồ sơ</h3>
+              <div class="modal-title-row">
+                <h3 id="modalTitle">Soạn hồ sơ</h3>
+                <span class="edit-badge" id="modalEditBadge" hidden></span>
+              </div>
               <p class="modal-sub" id="modalSubtitle"></p>
             </div>
           </div>
@@ -272,6 +279,16 @@
             >
               <svg class="icon" aria-hidden="true"><use href="#i-word" /></svg>
               <span class="btn-label">Xuất Word</span>
+            </button>
+            <button
+              type="button"
+              id="btnSaveHistory"
+              class="btn btn-secondary"
+              title="Lưu nội dung đã sửa vào hồ sơ này trong lịch sử (không in)"
+              hidden
+            >
+              <svg class="icon" aria-hidden="true"><use href="#i-save" /></svg>
+              <span class="btn-label">Lưu thay đổi</span>
             </button>
             <button type="button" id="btnPrint" class="btn btn-primary" title="In hồ sơ (Ctrl + P)">
               <svg class="icon" aria-hidden="true"><use href="#i-printer" /></svg>

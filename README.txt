@@ -85,6 +85,13 @@ LỊCH SỬ HỒ SƠ ĐÃ IN
   Bản lưu chứa luôn định dạng (CSS) lúc in, nên sau này có sửa A4.css thì hồ sơ cũ
   vẫn xem / in lại đúng như bản đã in.
 - In lại hồ sơ giống hệt bản gần nhất thì chỉ tăng "số lần in".
+- "Sửa": mở lại hồ sơ đã in trong cửa sổ soạn, sửa được như lúc chưa in (thông tin bên trái,
+  ngày tháng, số tờ trình, bảng kể cả ô gộp, đoạn đã sửa tay, văn bản đã chọn in).
+  + "Lưu thay đổi": cập nhật vào đúng hồ sơ đó trong lịch sử (không in, không tạo bản mới).
+  + "In hồ sơ": in và cập nhật hồ sơ đó, tăng số lần in. Lịch sử ghi "đã sửa lúc …".
+  + Trong tab "Xem" có nút "Sửa hồ sơ này" (mở lại ở trang Quản lý sửa chữa).
+  + Hồ sơ in trước bản này vẫn sửa được: thông tin được đọc lại từ chữ trên trang đã in.
+    Riêng hồ sơ lưu theo mẫu cũ (trước 03/11/2026) chỉ xem / in lại được.
 - "Xem": mở hồ sơ ở tab mới, có nút "In hồ sơ này" ở góc dưới (nút không in ra giấy).
 - "In lại": mở thẳng hộp thoại in, không cần mở tab mới.
 - Hồ sơ lưu trước bản nâng cấp 03/11/2026 dùng cấu trúc cũ: tự dùng định dạng cũ trong

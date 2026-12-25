@@ -2,6 +2,7 @@
 // - Dùng IndexedDB thay cho localStorage (localStorage chỉ ~5MB, IndexedDB cho phép hàng trăm MB trở lên).
 // - Nén HTML bằng gzip trước khi lưu, mỗi bản ghi giảm từ ~35KB xuống còn vài KB.
 // - In lại đúng hồ sơ giống hệt bản gần nhất thì chỉ tăng số lần in, không tạo bản ghi mới.
+// - Hồ sơ mở lại từ lịch sử để sửa: ghi đè đúng bản ghi đó (update), không tạo bản mới.
 const HistoryStore = (() => {
   const DB_NAME = "hoSoSuaChua";
   const DB_VERSION = 1;
@@ -98,11 +99,46 @@ const HistoryStore = (() => {
       createdAt: record.createdAt || new Date().toISOString(),
       printedAt: record.printedAt || record.createdAt || new Date().toISOString(),
       printCount: record.printCount || 1,
+      // Lần sửa gần nhất (hồ sơ mở lại từ lịch sử để sửa)
+      ...(record.updatedAt ? { updatedAt: record.updatedAt } : {}),
       meta: record.meta || {},
       hash: hashText(html),
       size: html.length,
       html: await compress(html),
     };
+  }
+
+  // Ghi đè nội dung một hồ sơ đã có (sửa lại từ lịch sử). printed: có in lại hay chỉ lưu.
+  async function update(id, { meta, html, printed = false }) {
+    const prepared = await toStoredRecord({ id, meta, html });
+
+    return run("readwrite", (store, setResult) => {
+      const request = store.get(id);
+
+      request.onsuccess = () => {
+        const current = request.result;
+        // Hồ sơ đã bị xoá trong lúc sửa: lưu thành bản ghi mới
+        if (!current) {
+          store.put(prepared);
+          setResult({ created: true, id });
+          return;
+        }
+
+        const now = new Date().toISOString();
+        store.put({
+          ...current,
+          meta: prepared.meta,
+          hash: prepared.hash,
+          size: prepared.size,
+          html: prepared.html,
+          updatedAt: now,
+          ...(printed
+            ? { printedAt: now, printCount: (current.printCount || 1) + 1 }
+            : {}),
+        });
+        setResult({ updated: true, id });
+      };
+    });
   }
 
   // Thêm bản ghi mới. Nếu trùng nội dung với bản gần nhất thì chỉ cập nhật số lần in.
@@ -236,6 +272,7 @@ const HistoryStore = (() => {
 
   return {
     add,
+    update,
     list,
     getHtml,
     remove,

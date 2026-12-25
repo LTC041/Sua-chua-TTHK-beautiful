@@ -2685,11 +2685,187 @@ function bindEvents() {
 }
 
 /* =========================
+   MỞ LẠI HỒ SƠ ĐÃ IN ĐỂ SỬA
+   - Trang danh sách đặt window.pendingA4Restore = { html, createdAt } rồi mở A4.html.
+   - Lấy lại: thông tin trên bảng điều khiển (lưu kèm bản chụp ở data-a4-state; hồ sơ cũ
+     chưa có thì đọc từ chữ trên trang), bảng (cả ô gộp), đoạn soạn sẵn đã sửa, ô gõ tay,
+     văn bản nào đã chọn in.
+   ========================= */
+
+function takeRestorePayload() {
+  try {
+    const payload = isEmbedded ? window.parent.pendingA4Restore : null;
+    if (payload) window.parent.pendingA4Restore = null;
+    return payload?.html ? payload : null;
+  } catch {
+    return null; // trang cha khác nguồn: không mở lại được
+  }
+}
+
+// Dữ liệu bảng điều khiển lưu kèm bản chụp (xem index.js createSnapshotHTML)
+function getSavedState() {
+  return {
+    version: 1,
+    state: { ...state },
+    manualToggles: [...manualToggles],
+  };
+}
+
+function parseSavedState(text) {
+  try {
+    const saved = text ? JSON.parse(text) : null;
+    return saved?.state && typeof saved.state === "object" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+// Chữ trong phần tử, <br> thành xuống dòng
+function nodeText(node) {
+  return Array.from(node.childNodes)
+    .map((child) => {
+      if (child.nodeType === Node.TEXT_NODE) return child.data;
+      if (child.nodeName === "BR") return "\n";
+      return child.nodeType === Node.ELEMENT_NODE ? nodeText(child) : "";
+    })
+    .join("");
+}
+
+// Hồ sơ lưu trước khi có data-a4-state: đọc lại giá trị từ các chỗ tự điền trên trang
+function deriveStateFromSnapshot(saved) {
+  const values = {};
+  saved.querySelectorAll(".page [data-field]").forEach((element) => {
+    const key = element.dataset.field;
+    let text = nodeText(element);
+    if (element.dataset.format === "trung-tam") text = text.replace(/\s*\n\s*/g, " ");
+    text = text.trim();
+    if (text === (element.dataset.blank || "").trim()) text = "";
+    if (!values[key]) values[key] = text;
+  });
+
+  const directKeys = new Set([
+    ...EXCEL_FIELDS,
+    ...Object.keys(FACTORY_DEFAULTS),
+    ...DATE_ROWS.flatMap(({ day, month }) => [day, month]),
+    "equipmentName",
+    "serialNumber",
+    "docNumber",
+    "year",
+  ]);
+  directKeys.forEach((key) => {
+    if (key in values) state[key] = values[key];
+  });
+
+  // Các chỗ tự tính: chỉ ghi đè khi bản đã in khác với giá trị tự tính
+  if ("giver" in values && values.giver !== getAutoGiver()) {
+    state.giverOverride = values.giver;
+  }
+  if ("deptCode" in values && values.deptCode !== getAutoDeptCode()) {
+    state.deptCodeOverride = values.deptCode;
+  }
+  if ("unitSignBefore" in values) {
+    if (isTechDepartment(state.department)) state.techUnitBefore = values.unitSignBefore;
+    else if (!("representative" in values)) state.representative = values.unitSignBefore;
+  }
+
+  // Tuỳ chọn ẩn tên / cột ký đơn vị: giữ đúng như bản đã in
+  const restoreToggle = (key, selector, isOn) => {
+    const elements = Array.from(saved.querySelectorAll(selector));
+    if (!elements.length) return;
+    state[key] = elements.some(isOn);
+    if (key in AUTO_TOGGLES) manualToggles.add(key);
+  };
+  restoreToggle("hideOfficer", '.page [data-hidden-by="hideOfficer"]', (el) =>
+    el.classList.contains("is-name-hidden"),
+  );
+  restoreToggle("planOfficeHidden", '.page [data-hidden-by="planOfficeHidden"]', (el) =>
+    el.classList.contains("is-name-hidden"),
+  );
+  restoreToggle("showUnitColumn", '.page [data-shown-by="showUnitColumn"]', (el) =>
+    !el.classList.contains("is-hidden"),
+  );
+}
+
+function restoreTables(page, savedPage) {
+  page.querySelectorAll("table[data-table]").forEach((table) => {
+    const savedBody = savedPage.querySelector(
+      `table[data-table="${table.dataset.table}"]`,
+    )?.tBodies[0];
+    const savedRows = Array.from(savedBody?.rows || []).filter(
+      (row) => !row.hasAttribute("data-editor-ui"),
+    );
+    if (!savedRows.length) return;
+
+    const rows = savedRows.map((savedRow) => {
+      const row = document.importNode(savedRow, true);
+      row.classList.remove("pg-break");
+      Array.from(row.cells).forEach((cell) => {
+        cell.classList.remove("is-cell-selected");
+        if (!cell.classList.contains("col-stt")) cell.contentEditable = "true";
+      });
+      decorateRow(row);
+      return row;
+    });
+
+    table.tBodies[0].replaceChildren(...rows);
+    renumber(table);
+  });
+}
+
+function restoreSnapshot({ html }) {
+  const saved = new DOMParser().parseFromString(html, "text/html");
+
+  getPages().forEach((page) => {
+    const doc = page.dataset.doc;
+    const savedPage = saved.querySelector(`.page[data-doc="${doc}"]`);
+    // Văn bản không có trong bản đã in = lúc đó không chọn in (chỉ áp dụng cho lần sửa này)
+    if (!savedPage) {
+      excludedDocs.add(doc);
+      return;
+    }
+    excludedDocs.delete(doc);
+
+    page.querySelectorAll("[data-persist]").forEach((block) => {
+      const savedBlock = savedPage.querySelector(
+        `[data-persist="${block.dataset.persist}"]`,
+      );
+      if (savedBlock) block.innerHTML = sanitizeTemplate(savedBlock.innerHTML);
+    });
+
+    const savedLines = savedPage.querySelectorAll("[data-single-line]");
+    page.querySelectorAll("[data-single-line]").forEach((element, index) => {
+      if (savedLines[index]) element.textContent = savedLines[index].textContent;
+    });
+
+    restoreTables(page, savedPage);
+  });
+
+  const savedState = parseSavedState(
+    saved.documentElement.getAttribute("data-a4-state"),
+  );
+  if (savedState) {
+    Object.assign(state, savedState.state);
+    manualToggles.clear();
+    (savedState.manualToggles || []).forEach((key) => manualToggles.add(key));
+  } else {
+    deriveStateFromSnapshot(saved);
+  }
+}
+
+function formatSavedTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/* =========================
    KHỞI TẠO
    ========================= */
 
 function init() {
   settings = loadSettings();
+  const restore = takeRestorePayload();
   sourceRow = loadJson(STORAGE_KEYS.selectedPrinter, {}) || {};
   state = createInitialState(sourceRow);
   excludedDocs = new Set(settings.excludedDocs);
@@ -2697,6 +2873,13 @@ function init() {
   document.body.classList.add("is-editing");
   initTemplates();
   initTables();
+  if (restore) {
+    try {
+      restoreSnapshot(restore);
+    } catch (error) {
+      console.error("Không mở lại được hồ sơ đã lưu", error);
+    }
+  }
   prepareFieldElements();
   buildPageLabels();
   buildPanel();
@@ -2719,13 +2902,22 @@ function init() {
         EXCEL_FIELDS.map((key) => [key, toText(state[key]).trim()]),
       ),
     getIssues: () => collectIssues(buildView()).map((issue) => issue.label),
+    // Lưu kèm bản chụp để sau này mở lại hồ sơ đã in mà sửa tiếp được
+    getSavedState,
+    isRestored: () => Boolean(restore),
     isDirty: () => dirty,
     markSaved: () => {
       dirty = false;
     },
   };
 
-  if (!sourceRow.department) {
+  if (restore) {
+    const when = formatSavedTime(restore.createdAt);
+    showToast(
+      `Đã mở lại hồ sơ${when ? ` in lúc ${when}` : ""}. Sửa xong bấm “In hồ sơ” hoặc “Lưu thay đổi”.`,
+      "success",
+    );
+  } else if (!sourceRow.department) {
     showToast(
       "Chưa có dữ liệu đơn vị – hãy mở hồ sơ từ danh sách hoặc nhập ở bảng bên trái.",
       "warning",

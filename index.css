@@ -763,6 +763,24 @@ kbd {
   font-weight: 700;
 }
 
+.modal-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+/* "Đang sửa bản in lúc …" khi mở lại hồ sơ từ lịch sử */
+.edit-badge {
+  padding: 1px 9px;
+  border-radius: 999px;
+  color: #92400e;
+  background: #fef3c7;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .modal-sub {
   overflow: hidden;
   color: var(--muted);

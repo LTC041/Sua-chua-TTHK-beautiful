@@ -381,9 +381,24 @@ function setModalOpen(modalId, open) {
   );
 }
 
-// _index giúp trang A4 lưu ngược thay đổi vào đúng dòng của danh sách
-function openModal(selectedData, index) {
+// Hồ sơ trong lịch sử đang được mở lại để sửa ({ id, createdAt }); null: soạn hồ sơ mới
+let editingRecord = null;
+
+function setEditingRecord(record) {
+  editingRecord = record;
+  const badge = getElement("modalEditBadge");
+  badge.hidden = !record;
+  badge.textContent = record ? `Đang sửa bản in lúc ${formatDate(record.createdAt)}` : "";
+  getElement("modalTitle").textContent = record ? "Sửa hồ sơ đã in" : "Soạn hồ sơ";
+  getElement("btnSaveHistory").hidden = !record;
+}
+
+// _index giúp trang A4 lưu ngược thay đổi vào đúng dòng của danh sách.
+// restore: { id, html, createdAt } để mở lại hồ sơ đã in (A4.js đọc window.pendingA4Restore)
+function openModal(selectedData, index, restore = null) {
   saveJson(STORAGE_KEYS.selectedPrinter, { ...selectedData, _index: index });
+  window.pendingA4Restore = restore;
+  setEditingRecord(restore ? { id: restore.id, createdAt: restore.createdAt } : null);
   getElement("modalSubtitle").textContent = [
     selectedData.department,
     selectedData.requester && `Người đề nghị: ${selectedData.requester}`,
@@ -394,15 +409,21 @@ function openModal(selectedData, index) {
   setModalOpen("modal", true);
 }
 
+function confirmDiscardChanges() {
+  if (!getEditor()?.isDirty()) return true;
+  return confirm(
+    editingRecord
+      ? "Hồ sơ đã sửa nhưng chưa lưu. Đóng và bỏ các thay đổi?"
+      : "Hồ sơ đã sửa nhưng chưa in. Đóng và bỏ các thay đổi?",
+  );
+}
+
 function closeModal() {
-  if (
-    getEditor()?.isDirty() &&
-    !confirm("Hồ sơ đã sửa nhưng chưa in. Đóng và bỏ các thay đổi?")
-  ) {
-    return;
-  }
+  if (!confirmDiscardChanges()) return;
 
   setModalOpen("modal", false);
+  setEditingRecord(null);
+  window.pendingA4Restore = null;
   getElement("modalIframe").src = "about:blank";
 }
 
@@ -499,6 +520,14 @@ function createSnapshotHTML(doc) {
     .querySelectorAll(".is-cell-selected, .is-selecting-cells")
     .forEach((element) => element.classList.remove("is-cell-selected", "is-selecting-cells"));
 
+  // Lưu kèm thông tin bảng điều khiển để sau này mở lại hồ sơ mà sửa tiếp được
+  try {
+    const savedState = doc.defaultView?.A4Editor?.getSavedState?.();
+    if (savedState) clone.setAttribute("data-a4-state", JSON.stringify(savedState));
+  } catch (error) {
+    console.error("Không lưu được thông tin soạn hồ sơ kèm bản chụp", error);
+  }
+
   const head = clone.querySelector("head");
   if (head && !head.querySelector("base")) {
     const base = doc.createElement("base");
@@ -520,14 +549,38 @@ function getSelectedMeta() {
   );
 }
 
-async function saveSnapshotToHistory(html) {
+// Hồ sơ mới: thêm vào lịch sử. Hồ sơ mở lại từ lịch sử: ghi đè đúng bản ghi đó.
+async function saveSnapshotToHistory(html, { printed = true } = {}) {
   try {
-    await HistoryStore.add({ meta: getSelectedMeta(), html });
+    const meta = getSelectedMeta();
+    if (editingRecord) {
+      await HistoryStore.update(editingRecord.id, { meta, html, printed });
+    } else {
+      await HistoryStore.add({ meta, html });
+    }
     await loadHistorySummary();
+    return true;
   } catch (error) {
     console.error("Không lưu được lịch sử", error);
     showToast("Không lưu được hồ sơ vào lịch sử: " + error.message, "error", 7000);
+    return false;
   }
+}
+
+// "Lưu thay đổi": cập nhật hồ sơ đang sửa trong lịch sử mà không in
+async function saveHistoryChanges() {
+  const doc = getIframeDocument();
+  if (!editingRecord || doc?.readyState !== "complete" || !doc.body?.children.length) return;
+
+  const editor = getEditor();
+  editor?.layout?.();
+  const button = getElement("btnSaveHistory");
+  await withBusyButton(button, "Đang lưu…", async () => {
+    const saved = await saveSnapshotToHistory(createSnapshotHTML(doc), { printed: false });
+    if (!saved) return;
+    editor?.markSaved();
+    showToast("Đã lưu thay đổi vào lịch sử.", "success");
+  });
 }
 
 function printIframe() {
@@ -550,7 +603,9 @@ function printIframe() {
   }
 
   // Chụp nội dung ngay trước khi in, việc nén/lưu chạy nền nên không làm chậm hộp thoại in
-  saveSnapshotToHistory(createSnapshotHTML(doc));
+  saveSnapshotToHistory(createSnapshotHTML(doc)).then((saved) => {
+    if (saved && editingRecord) showToast("Đã cập nhật hồ sơ trong lịch sử.", "success");
+  });
   editor?.markSaved();
 
   const iframeWindow = getElement("modalIframe").contentWindow;
@@ -745,13 +800,14 @@ function renderHistoryList() {
             <div class="cell-main nowrap">${formatDay(item.createdAt)}${times}</div>
             <div class="cell-sub">${formatTime(item.createdAt)}${
               item.printCount > 1 ? ` · gần nhất ${formatDate(item.printedAt)}` : ""
-            }</div>
+            }${item.updatedAt ? ` · đã sửa ${formatDate(item.updatedAt)}` : ""}</div>
           </td>
           <td><div class="cell-main">${escapeHtml(item.meta?.department)}</div></td>
           <td>${escapeHtml(item.meta?.requester)}</td>
           <td>${escapeHtml(item.meta?.officer)}</td>
           <td class="col-action">
             <div class="row-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-action="edit" data-id="${id}" title="Mở lại để sửa như lúc soạn, rồi in lại hoặc lưu">${icon("pen")}<span>Sửa</span></button>
               <button type="button" class="btn btn-secondary btn-sm" data-action="view" data-id="${id}" title="Mở hồ sơ ở tab mới">${icon("eye")}<span>Xem</span></button>
               <button type="button" class="btn btn-secondary btn-sm" data-action="reprint" data-id="${id}" title="In lại hồ sơ này">${icon("printer")}<span>In lại</span></button>
               <button type="button" class="btn btn-secondary btn-sm" data-action="word" data-id="${id}" title="Tải file Word (.docx)">${icon("word")}<span>Word</span></button>
@@ -801,8 +857,21 @@ const HISTORY_VIEW_CSS = `
     font: 600 13px/1.2 "Segoe UI", system-ui, Arial, sans-serif;
   }
   .history-view-bar button:hover { background: #dbeafe; }
+  .history-view-bar button.is-primary { color: #fff; background: #2563eb; }
+  .history-view-bar button.is-primary:hover { background: #1d4ed8; }
   @media print { .history-view-bar { display: none !important; } }
 `;
+
+// Nút "Sửa hồ sơ này" trong tab xem: báo về trang danh sách (tab đã mở tab xem) rồi đóng tab
+function viewEditScript(id) {
+  const message = JSON.stringify({ source: "history-view", type: "edit", id });
+  return (
+    `if (window.opener && !window.opener.closed) {` +
+    ` window.opener.postMessage(${message}, location.origin === "null" ? "*" : location.origin);` +
+    ` window.close(); }` +
+    ` else { alert("Trang Quản lý sửa chữa đã đóng. Hãy mở lại trang đó, vào Lịch sử rồi bấm Sửa."); }`
+  );
+}
 
 function findHistoryItem(id) {
   return historyCache.find((entry) => entry.id === id);
@@ -832,7 +901,7 @@ function isLegacySnapshot(doc) {
 // - đường dẫn tương đối (A4.css...) luôn tính theo thư mục dự án đang mở,
 //   kể cả khi bản lưu được tạo lúc mở bằng cổng / địa chỉ khác
 // - hồ sơ cũ dùng lại CSS cũ: CSS hiện tại không khớp cấu trúc cũ nên vỡ bố cục, lộ tên cần ẩn
-function prepareHistoryHtml(html, { title = "", toolbar = "" } = {}) {
+function prepareHistoryHtml(html, { title = "", toolbar = "", editId = "" } = {}) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const head = doc.head;
 
@@ -874,7 +943,18 @@ function prepareHistoryHtml(html, { title = "", toolbar = "" } = {}) {
     button.type = "button";
     button.textContent = "In hồ sơ này";
     button.setAttribute("onclick", "window.print()");
-    bar.append(label, button);
+    bar.append(label);
+    // Hồ sơ mẫu cũ (trước 03/11/2026) không mở lại để sửa được
+    if (editId && !isLegacySnapshot(doc)) {
+      const edit = doc.createElement("button");
+      edit.type = "button";
+      edit.className = "is-primary";
+      edit.textContent = "Sửa hồ sơ này";
+      edit.title = "Mở lại ở trang Quản lý sửa chữa để sửa như lúc soạn";
+      edit.setAttribute("onclick", viewEditScript(editId));
+      bar.append(edit);
+    }
+    bar.append(button);
     doc.body.append(bar);
   }
 
@@ -904,11 +984,49 @@ async function viewHistory(id) {
   const page = prepareHistoryHtml(html, {
     title: buildHistoryTitle(item),
     toolbar: item ? `Bản lưu lúc ${formatDate(item.createdAt)}` : "Bản lưu",
+    editId: id,
   });
   // Mở bằng địa chỉ blob thay cho document.write: tải lại tab vẫn ra đúng hồ sơ
   win.location.replace(
     URL.createObjectURL(new Blob([page], { type: "text/html;charset=utf-8" })),
   );
+}
+
+// Mở lại hồ sơ đã in trong cửa sổ soạn để sửa như lúc chưa in
+async function editHistory(id) {
+  if (!findHistoryItem(id)) historyCache = await HistoryStore.list().catch(() => historyCache);
+  const item = findHistoryItem(id);
+  const html = await loadHistoryHtml(id);
+  if (!html) {
+    showToast("Không tìm thấy hồ sơ.", "error");
+    return;
+  }
+
+  if (isLegacySnapshot(new DOMParser().parseFromString(html, "text/html"))) {
+    showToast(
+      "Hồ sơ này lưu theo mẫu cũ (trước 03/11/2026) nên không mở lại để sửa được. Bấm “Xem” để in lại.",
+      "warning",
+      8000,
+    );
+    return;
+  }
+
+  // Đang soạn dở một hồ sơ khác: hỏi trước khi thay
+  if (getElement("modal").classList.contains("active") && !confirmDiscardChanges()) return;
+
+  // Dòng tương ứng trong danh sách (để "Lưu vào danh sách" vẫn dùng được)
+  const meta = item?.meta || {};
+  const rows = loadJson(STORAGE_KEYS.printerData, []) || [];
+  const index = rows.findIndex(
+    (row) => searchKey(row.department) && searchKey(row.department) === searchKey(meta.department),
+  );
+
+  closeHistoryModal();
+  openModal(index >= 0 ? rows[index] : meta, index >= 0 ? index : undefined, {
+    id,
+    html,
+    createdAt: item?.createdAt,
+  });
 }
 
 // Dựng hồ sơ trong một iframe ẩn và chỉ trả về khi CSS, phông chữ đã tải xong
@@ -1061,6 +1179,7 @@ function bindEvents() {
   getElement("btnHeaderHistory").addEventListener("click", openHistoryModal);
   getElement("btnHistory").addEventListener("click", openHistoryModal);
   getElement("btnPrint").addEventListener("click", printIframe);
+  getElement("btnSaveHistory").addEventListener("click", saveHistoryChanges);
   getElement("btnExportWord").addEventListener("click", exportWord);
   getElement("btnCloseModal").addEventListener("click", closeModal);
 
@@ -1082,7 +1201,8 @@ function bindEvents() {
     if (!button) return;
 
     const { action, id } = button.dataset;
-    if (action === "view") viewHistory(id);
+    if (action === "edit") editHistory(id);
+    else if (action === "view") viewHistory(id);
     else if (action === "reprint") reprintHistory(id, button);
     else if (action === "word") exportHistoryWord(id, button);
     else if (action === "delete") deleteHistory(id);
@@ -1134,7 +1254,20 @@ function bindEvents() {
   bindFileDrop();
 
   // Tin nhắn từ trang A4 trong iframe (Ctrl+P, lưu thay đổi vào danh sách)
+  // và từ tab "Xem" hồ sơ đã in (nút "Sửa hồ sơ này")
   window.addEventListener("message", (event) => {
+    const data = event.data || {};
+    if (
+      data.source === "history-view" &&
+      data.type === "edit" &&
+      typeof data.id === "string" &&
+      (event.origin === location.origin || event.origin === "null")
+    ) {
+      window.focus();
+      editHistory(data.id);
+      return;
+    }
+
     if (event.source !== getElement("modalIframe").contentWindow) return;
 
     const { source, type } = event.data || {};
